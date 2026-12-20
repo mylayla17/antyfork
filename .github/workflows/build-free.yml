@@ -1,0 +1,82 @@
+name: build-apk-free
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Stage number, start at 1"
+        required: true
+        default: "1"
+
+env:
+  CHROMIUM_VERSION: "159.0.8154.112"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /opt/ghc /usr/local/share/boost || true
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/chromium-build/src/out
+            ~/.cache/sccache
+          key: chromium-build-stage-${{ inputs.stage }}
+          restore-keys: |
+            chromium-build-stage-
+
+      - name: Checkout Chromium
+        run: |
+          mkdir -p ~/chromium-build && cd ~/chromium-build
+          if [ ! -d depot_tools ]; then
+            git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          fi
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          if [ ! -d src ]; then
+            fetch --nohooks --no-history android
+          fi
+          cd src
+          git fetch --tags origin
+          git checkout "refs/tags/$CHROMIUM_VERSION"
+          gclient sync -D --nohooks
+          build/install-build-deps.sh
+          gclient runhooks
+          df -h
+
+      - name: Compile until stage deadline
+        run: |
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          cd ~/chromium-build/src
+          gn gen out/Default --args='
+          target_os = "android"
+          target_cpu = "arm64"
+          is_debug = false
+          is_official_build = false
+          symbol_level = 0
+          use_official_google_api_keys = false
+          proprietary_codecs = true
+          ffmpeg_branding = "Chrome"
+          '
+          timeout 280m autoninja -C out/Default chrome_public_apk || echo "Stage deadline reached, run next stage to continue"
+
+      - name: Report
+        run: |
+          df -h
+          ls -lh ~/chromium-build/src/out/Default/apks/ 2>/dev/null || echo "APK not finished yet, run the next stage"
+
+      - name: Upload APK if finished
+        if: hashFiles('/home/runner/chromium-build/src/out/Default/apks/ChromePublic.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: antyfork-apk
+          path: ~/chromium-build/src/out/Default/apks/ChromePublic.apk
