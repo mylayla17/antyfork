@@ -3784,15 +3784,15 @@ index 55281de..cac335b 100644
              !video_input_capabilities.empty()) {
 +          // Keep the capability record's ids in sync with the exposed
 +          // ids (SetVideoInputCapabilities DCHECKs they match).
-+          video_input_capabilities[j]->device_id = device_id;
-+          video_input_capabilities[j]->group_id = group_id;
++          video_input_capabilities[j]->device_id = String::FromUtf8(device_id);
++          video_input_capabilities[j]->group_id = String::FromUtf8(group_id);
            input_device_info->SetVideoInputCapabilities(
                std::move(video_input_capabilities[j]));
          }
          if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput &&
              !audio_input_capabilities.empty()) {
-+          audio_input_capabilities[j]->device_id = device_id;
-+          audio_input_capabilities[j]->group_id = group_id;
++          audio_input_capabilities[j]->device_id = String::FromUtf8(device_id);
++          audio_input_capabilities[j]->group_id = String::FromUtf8(group_id);
            input_device_info->SetAudioInputCapabilities(
                std::move(audio_input_capabilities[j]));
          }
