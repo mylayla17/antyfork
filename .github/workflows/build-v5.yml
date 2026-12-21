@@ -306,10 +306,18 @@ jobs:
           df -h
           ls -lh ~/chromium-build/src/out/Default/apks/ 2>/dev/null || echo "APK belum jadi"
 
-      - name: Upload APK if finished
-        if: inputs.mode == 'full' && hashFiles('/home/runner/chromium-build/src/out/Default/apks/ChromePublic.apk') != ''
+      - name: Copy APK to workspace
+        if: inputs.mode == 'full'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp ~/chromium-build/src/out/Default/apks/ChromePublic.apk "$GITHUB_WORKSPACE/artifacts/"
+          ls -lh "$GITHUB_WORKSPACE/artifacts/"
+
+      - name: Upload APK
+        if: inputs.mode == 'full'
         uses: actions/upload-artifact@v4
         with:
           name: antyfork-apk-v5
-          path: ~/chromium-build/src/out/Default/apks/ChromePublic.apk
+          path: artifacts/ChromePublic.apk
           retention-days: 7
+          if-no-files-found: error
