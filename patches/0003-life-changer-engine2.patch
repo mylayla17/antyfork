@@ -1,0 +1,4480 @@
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index 703ff02..6725be0 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -4,12 +4,15 @@
+ 
+ #include "base/lc_persona.h"
+ 
++#include <cmath>
+ #include <cstdlib>
++#include <map>
+ #include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_split.h"
++#include "base/synchronization/lock.h"
+ 
+ namespace base::lc {
+ namespace {
+@@ -35,7 +38,8 @@ Persona ParsePersona() {
+   std::vector<std::string> fields = SplitString(
+       command_line->GetSwitchValueASCII("lc-persona"), ";",
+       KEEP_WHITESPACE, SPLIT_WANT_ALL);
+-  if (fields.size() != 15 || fields[0] != "v1") {
++  // 15 fields: original format. 17 fields: plus lat/lon microdegrees.
++  if ((fields.size() != 15 && fields.size() != 17) || fields[0] != "v1") {
+     return persona;
+   }
+   persona.seed = fields[1];
+@@ -58,6 +62,19 @@ Persona ParsePersona() {
+     persona.geo_follow_proxy = flags[3] == '1';
+   }
+   persona.has_proxy = fields[14] == "1";
++  if (fields.size() == 17 && !fields[15].empty() && !fields[16].empty() &&
++      fields[15].size() <= 10 && fields[16].size() <= 10) {
++    const int lat_e6 = ParseInt(fields[15], 0);
++    const int lon_e6 = ParseInt(fields[16], 0);
++    // Reject out-of-range coordinates only; the rest of the persona
++    // stays usable and geolocation falls back to stock.
++    if (lat_e6 >= -90000000 && lat_e6 <= 90000000 && lon_e6 >= -180000000 &&
++        lon_e6 <= 180000000) {
++      persona.has_geo = true;
++      persona.latitude = lat_e6 / 1000000.0;
++      persona.longitude = lon_e6 / 1000000.0;
++    }
++  }
+   // A persona without a seed or a model is not a persona; fall back
+   // to stock behaviour instead of half-applying identity fields.
+   persona.valid = !persona.seed.empty() && !persona.model.empty();
+@@ -125,4 +142,179 @@ std::string WebglRenderer() {
+          ", OpenGL ES 3.2)";
+ }
+ 
++bool GeoOverrideEnabled() {
++  const Persona& persona = GetPersona();
++  return persona.valid && persona.geo_follow_proxy && persona.has_geo;
++}
++
++double GeoAccuracyMeters() {
++  return 20.0 + static_cast<double>(NoiseHash(0x67656fULL, 0, 0) % 46);
++}
++
++std::string FakeMediaId(const std::string& kind, const std::string& real_id) {
++  if (real_id.empty() || real_id == "default" ||
++      real_id == "communications" || !GetPersona().valid) {
++    return real_id;
++  }
++  // FNV-1a over kind + real id, then four NoiseHash rounds give the
++  // 256 bits stock Chrome's hashed device ids carry.
++  uint64_t h = 1469598103934665603ull;
++  for (char c : kind) {
++    h ^= static_cast<unsigned char>(c);
++    h *= 1099511628211ull;
++  }
++  h ^= 0xffu;
++  h *= 1099511628211ull;
++  for (char c : real_id) {
++    h ^= static_cast<unsigned char>(c);
++    h *= 1099511628211ull;
++  }
++  static constexpr char kHex[] = "0123456789abcdef";
++  std::string out;
++  out.reserve(64);
++  for (int round = 0; round < 4; ++round) {
++    const uint64_t v = NoiseHash(0x6d65646961ULL + round,
++                                 static_cast<int64_t>(h),
++                                 static_cast<int64_t>(h >> 32));
++    for (int shift = 60; shift >= 0; shift -= 4) {
++      out.push_back(kHex[(v >> shift) & 0xf]);
++    }
++  }
++  return out;
++}
++
++namespace {
++
++std::map<std::string, std::string>& MediaIdMap() {
++  static NoDestructor<std::map<std::string, std::string>> map;
++  return *map;
++}
++
++Lock& MediaIdLock() {
++  static NoDestructor<Lock> lock;
++  return *lock;
++}
++
++}  // namespace
++
++void RegisterMediaId(const std::string& fake_id, const std::string& real_id) {
++  if (fake_id.empty() || real_id.empty() || fake_id == real_id) {
++    return;
++  }
++  AutoLock guard(MediaIdLock());
++  MediaIdMap()[fake_id] = real_id;
++}
++
++std::string ResolveMediaId(const std::string& id) {
++  if (id.empty() || !GetPersona().valid) {
++    return id;
++  }
++  AutoLock guard(MediaIdLock());
++  const auto it = MediaIdMap().find(id);
++  return it == MediaIdMap().end() ? id : it->second;
++}
++
++double QuantizeSensor(double value, double step) {
++  if (!GetPersona().valid || step <= 0 || std::isnan(value) ||
++      std::isinf(value)) {
++    return value;
++  }
++  return std::round(value / step) * step;
++}
++
++bool GetWebglCaps(WebglCaps* caps) {
++  const Persona& persona = GetPersona();
++  if (!persona.valid || persona.gpu.empty() || !caps) {
++    return false;
++  }
++  const std::string& gpu = persona.gpu;
++  WebglCaps result;
++  if (Contains(gpu, "Adreno")) {
++    result.max_texture_size = 16384;
++    result.max_cube_map_texture_size = 16384;
++    result.max_renderbuffer_size = 16384;
++    result.max_viewport_dim = 16384;
++    result.max_draw_buffers = 8;
++    result.max_color_attachments = 8;
++    result.uniform_buffer_offset_alignment = 256;
++  } else if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    result.medium_float_range = 14;
++    if (Contains(gpu, "G52") || Contains(gpu, "G57")) {
++      result.max_anisotropy = 8.0f;
++    }
++  } else if (Contains(gpu, "Xclipse")) {
++    // Xclipse 920/940 (RDNA2) report desktop-class texture sizes;
++    // the smaller Xclipse 530 stays at the conservative default.
++    if (!Contains(gpu, "530")) {
++      result.max_texture_size = 16384;
++      result.max_cube_map_texture_size = 16384;
++      result.max_renderbuffer_size = 16384;
++      result.max_viewport_dim = 16384;
++    }
++    result.uniform_buffer_offset_alignment = 256;
++  } else if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
++    result.max_anisotropy = 8.0f;
++  } else {
++    return false;
++  }
++  *caps = result;
++  return true;
++}
++
++bool WebglExtensionHidden(const std::string& name) {
++  const Persona& persona = GetPersona();
++  if (!persona.valid || persona.gpu.empty()) {
++    return false;
++  }
++  // Desktop-only texture compression and an NVIDIA-only extension
++  // never occur on Android Adreno/Mali/Xclipse/PowerVR in stock
++  // Chrome; exposing them would contradict the preset GPU string.
++  if (name == "WEBGL_compressed_texture_s3tc" ||
++      name == "WEBGL_compressed_texture_s3tc_srgb" ||
++      name == "EXT_texture_compression_bptc" ||
++      name == "EXT_texture_compression_rgtc" ||
++      name == "NV_shader_noperspective_interpolation") {
++    return true;
++  }
++  // PVRTC is PowerVR-only.
++  if (name == "WEBGL_compressed_texture_pvrtc" &&
++      !Contains(persona.gpu, "PowerVR") && !Contains(persona.gpu, "IMG")) {
++    return true;
++  }
++  return false;
++}
++
++void NoiseRect(double* x, double* y, double* width, double* height) {
++  if (!GetPersona().valid || !x || !y || !width || !height) {
++    return;
++  }
++  // Empty rects (display:none, detached) stay exactly zero, and
++  // non-finite or absurd geometry is never perturbed.
++  if ((*width == 0 && *height == 0) || !std::isfinite(*x) ||
++      !std::isfinite(*y) || !std::isfinite(*width) ||
++      !std::isfinite(*height) || *x > 1e7 || *x < -1e7 || *y > 1e7 ||
++      *y < -1e7 || *width > 1e7 || *width < 0 || *height > 1e7 ||
++      *height < 0) {
++    return;
++  }
++  // Quantize geometry to 1/64 px so the hash key is stable for the
++  // same layout result, then derive one delta per component.
++  int64_t qx = static_cast<int64_t>(std::llround(*x * 64.0));
++  int64_t qy = static_cast<int64_t>(std::llround(*y * 64.0));
++  int64_t qw = static_cast<int64_t>(std::llround(*width * 64.0));
++  int64_t qh = static_cast<int64_t>(std::llround(*height * 64.0));
++  uint64_t hash = NoiseHash(0x12ec7ull, qx * 1000003ll ^ qw,
++                            qy * 1000003ll ^ qh);
++  double* components[4] = {x, y, width, height};
++  for (int i = 0; i < 4; ++i) {
++    double delta =
++        (static_cast<int>((hash >> (i * 13)) % 2001) - 1000) / 100000.0;
++    // Width/height must never go negative.
++    if (i >= 2 && *components[i] + delta < 0) {
++      delta = -delta;
++    }
++    *components[i] += delta;
++  }
++}
++
+ }  // namespace base::lc
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+index 9bac9d6..06054c0 100644
+--- a/base/lc_persona.h
++++ b/base/lc_persona.h
+@@ -17,8 +17,13 @@ namespace base::lc {
+ // process appends it from Java, RenderProcessHost copies it to
+ // renderers). Format, semicolon separated, fields sanitized in Java:
+ // v1;seed;model;manufacturer;android;cores;mem_gb;width;height;
+-// dpr_x100;gpu;language;timezone;flags;has_proxy
++// dpr_x100;gpu;language;timezone;flags;has_proxy[;lat_e6;lon_e6]
+ // flags is four '0'/'1' chars: canvas, audio, webrtc, geolocation.
++// The trailing latitude/longitude fields (integer microdegrees,
++// empty when unset) were added after the first 15 fields; a switch
++// with exactly 15 fields is still accepted (no coordinates), so old
++// and new senders both work. Coordinates outside the valid ranges
++// only disable geolocation, never the whole persona.
+ // Absent or malformed switch => valid() is false and every caller
+ // must fall back to stock Chromium behaviour.
+ struct BASE_EXPORT Persona {
+@@ -40,6 +45,12 @@ struct BASE_EXPORT Persona {
+   bool webrtc_guard = false;
+   bool geo_follow_proxy = false;
+   bool has_proxy = false;
++  // Persona coordinates for the geolocation override. has_geo is
++  // false when the profile has no coordinates (manual, city preset
++  // or IP test); callers then keep stock geolocation.
++  bool has_geo = false;
++  double latitude = 0;
++  double longitude = 0;
+ };
+ 
+ BASE_EXPORT const Persona& GetPersona();
+@@ -52,9 +63,119 @@ BASE_EXPORT uint64_t NoiseHash(uint64_t salt, int64_t x, int64_t y);
+ 
+ // WebGL unmasked strings coherent with the preset GPU, in the ANGLE
+ // format stock Chrome on Android reports.
++// True when the geolocation override may run: valid persona, the
++// profile toggle is on and coordinates are present.
++BASE_EXPORT bool GeoOverrideEnabled();
++
++// Horizontal accuracy reported with persona coordinates, in metres.
++// Stable per seed in [20, 65], like a phone GPS/network fix that is
++// neither suspiciously perfect nor uselessly coarse.
++BASE_EXPORT double GeoAccuracyMeters();
++
++// Fake MediaDevices identifier: 64 lowercase hex chars, the shape
++// stock Chrome reports, derived deterministically from seed + kind
++// ("audioinput"/"videoinput"/"audiooutput"/"group") + the real id.
++// Same persona and device always map to the same fake id, in every
++// process and session; a different seed maps elsewhere. Returns the
++// real id unchanged when the persona is invalid, and "" for "" so
++// the pre-permission empty-id behaviour of stock Chrome is kept.
++// The literal ids "default"/"communications" are kept as-is: stock
++// Chrome reports them verbatim and they carry no host identity.
++BASE_EXPORT std::string FakeMediaId(const std::string& kind,
++                                    const std::string& real_id);
++
++// Remembers fake -> real for ids handed to web content, so a later
++// getUserMedia/selectAudioOutput constraint naming the fake id can
++// be translated back to the real device instead of failing. Only
++// ids this process has enumerated are resolvable; anything else is
++// passed through unchanged by ResolveMediaId.
++BASE_EXPORT void RegisterMediaId(const std::string& fake_id,
++                                const std::string& real_id);
++BASE_EXPORT std::string ResolveMediaId(const std::string& id);
++
++// Rounds a sensor reading to the given step (e.g. 0.1 degrees),
++// removing the host sensor's unique micro-jitter pattern while
++// keeping the value smooth and functional. NaN and readings under
++// an invalid persona pass through unchanged.
++BASE_EXPORT double QuantizeSensor(double value, double step);
++
+ BASE_EXPORT std::string WebglVendor();
+ BASE_EXPORT std::string WebglRenderer();
+ 
++// WebGL capability limits of the preset GPU family (Adreno, Mali /
++// Immortalis, Xclipse, PowerVR), as commonly reported by stock
++// Chrome on Android for those families. Values are conservative:
++// callers must additionally clamp every reported limit to the host
++// value (min for sizes/counts, max for alignment) so a site can
++// never allocate or lay out beyond what the real GPU supports, even
++// when the preset cluster does not match the host.
++struct BASE_EXPORT WebglCaps {
++  int max_texture_size = 8192;
++  int max_cube_map_texture_size = 8192;
++  int max_renderbuffer_size = 8192;
++  int max_viewport_dim = 8192;
++  int max_vertex_attribs = 16;
++  int max_varying_vectors = 15;
++  int max_vertex_uniform_vectors = 224;
++  int max_fragment_uniform_vectors = 224;
++  int max_texture_image_units = 16;
++  int max_vertex_texture_image_units = 16;
++  int max_combined_texture_image_units = 32;
++  int max_3d_texture_size = 2048;
++  int max_array_texture_layers = 2048;
++  int max_draw_buffers = 4;
++  int max_color_attachments = 4;
++  int max_samples = 4;
++  int max_vertex_output_components = 60;
++  int max_fragment_input_components = 60;
++  int max_varying_components = 60;
++  int max_vertex_uniform_components = 896;
++  int max_fragment_uniform_components = 896;
++  int max_vertex_uniform_blocks = 12;
++  int max_fragment_uniform_blocks = 12;
++  int max_combined_uniform_blocks = 24;
++  int max_uniform_buffer_bindings = 24;
++  int max_uniform_block_size = 65536;
++  int uniform_buffer_offset_alignment = 64;
++  int max_transform_feedback_separate_attribs = 4;
++  int max_transform_feedback_separate_components = 4;
++  int max_transform_feedback_interleaved_components = 64;
++  int max_program_texel_offset = 7;
++  int min_program_texel_offset = -8;
++  int subpixel_bits = 4;
++  // Range of mediump/lowp float in getShaderPrecisionFormat
++  // (14 on Mali, 15 on Adreno/Xclipse/PowerVR).
++  int medium_float_range = 15;
++  float max_anisotropy = 16.0f;
++  float point_size_max = 511.0f;
++  float max_texture_lod_bias = 2.0f;
++};
++
++// Fills |caps| for the preset GPU family. Returns false when there
++// is no valid persona or the GPU family is unknown; callers then
++// keep stock host values.
++BASE_EXPORT bool GetWebglCaps(WebglCaps* caps);
++
++// True for WebGL extensions that do not occur on the preset GPU
++// family on Android (desktop texture compression, NVIDIA-only, and
++// PVRTC outside PowerVR). Hidden extensions must disappear from
++// both getSupportedExtensions and getExtension. Core extensions
++// sites rely on are never hidden.
++BASE_EXPORT bool WebglExtensionHidden(const std::string& name);
++
++// Deterministic sub-pixel noise for getBoundingClientRect /
++// getClientRects results, keyed by seed and the rect geometry
++// itself, so the same element geometry always yields the same
++// values in every call, session and API (bounding rect and client
++// rects agree), while a different profile seed yields different
++// values. Deltas are at most 0.01 CSS px per component; layout is
++// never touched, only the values handed to JS. Empty rects and an
++// invalid persona are left exactly as stock.
++BASE_EXPORT void NoiseRect(double* x,
++                           double* y,
++                           double* width,
++                           double* height);
++
+ }  // namespace base::lc
+ 
+ #endif  // BASE_LC_PERSONA_H_
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 01c01ad..3f7a44b 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -2202,6 +2202,10 @@ if (_is_default_toolchain) {
+       "java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java",
+       "java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java",
+       "java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java",
++      "java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java",
++      "java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java",
++      "java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java",
++      "java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatBackupAgent.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatContentProvider.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatCustomTabsService.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+new file mode 100644
+index 0000000..e38880d
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+@@ -0,0 +1,593 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lifechanger;
++
++import android.app.Activity;
++import android.app.AlarmManager;
++import android.app.Application;
++import android.app.PendingIntent;
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Process;
++
++import org.json.JSONObject;
++
++import java.io.File;
++import java.lang.ref.WeakReference;
++import java.lang.reflect.InvocationHandler;
++import java.lang.reflect.Method;
++import java.lang.reflect.Proxy;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Life Changer automation: scenario step runner + shared profile
++ * launch helper used by the local API.
++ *
++ * How steps reach the real tab (verified against Chromium source,
++ * tag line 159): ChromeActivity.getActivityTab() returns the
++ * org.chromium.chrome.browser.tab.Tab; Tab.getWebContents() returns
++ * org.chromium.content_public.browser.WebContents.
++ * WebContents.evaluateJavaScript() is documented "not possible to
++ * use on web content, only on WebUI pages", so it cannot drive a
++ * scenario. WebContents.evaluateJavaScriptForTests(script, callback)
++ * is the path that executes on web content: native
++ * WebContentsAndroid::EvaluateJavaScriptForTests calls
++ * RenderFrameHost::ExecuteJavaScriptForTests in the isolated world
++ * (ISOLATED_WORLD_ID_GLOBAL), so steps see the same DOM but not the
++ * page's own JS variables, and synthetic clicks are not trusted
++ * user gestures. That is the honest boundary of this feature.
++ *
++ * The calls go through reflection on purpose: the manager sources
++ * live in the base chrome_java target, and reflection keeps this
++ * file free of new GN deps while every reflected name above is a
++ * public API verified in source. Every reflective call is guarded;
++ * a missing/renamed API logs to scenario.log and stops the run
++ * instead of crashing the browser.
++ *
++ * Flow: manager queues pending_scenario.json, then launches the
++ * profile (possibly restarting the process). An
++ * ActivityLifecycleCallbacks registered from LcProfiles.applyStartup
++ * sees the browser activity resume, checks the pending file belongs
++ * to the now-active profile, waits for the tab to finish loading,
++ * then runs the steps on the main thread with delays between them.
++ */
++public final class LcAutomation {
++    private LcAutomation() {}
++
++    private static final String PENDING_FILE = "pending_scenario.json";
++    private static final long PENDING_MAX_AGE_MS = 5 * 60 * 1000L;
++    private static final int MAX_EXPANDED_STEPS = 500;
++    private static final int MAX_LOOP = 50;
++    private static final long STEP_GAP_MS = 900L;
++    private static final long JS_TIMEOUT_MS = 6000L;
++    private static final long TAB_WAIT_TIMEOUT_MS = 45000L;
++
++    private static boolean sCallbacksRegistered;
++    private static boolean sRunning;
++    private static WeakReference<Activity> sBrowserActivity;
++    private static final Handler sHandler =
++            new Handler(Looper.getMainLooper());
++
++    /** Called once from LcProfiles.applyStartup (browser process). */
++    public static synchronized void onBrowserStartup(Context context) {
++        try {
++            if (!sCallbacksRegistered
++                    && context instanceof Application) {
++                sCallbacksRegistered = true;
++                ((Application) context).registerActivityLifecycleCallbacks(
++                        new Application.ActivityLifecycleCallbacks() {
++                            @Override
++                            public void onActivityResumed(Activity activity) {
++                                onResumed(activity);
++                            }
++
++                            @Override
++                            public void onActivityCreated(Activity a,
++                                    Bundle b) {}
++
++                            @Override
++                            public void onActivityStarted(Activity a) {}
++
++                            @Override
++                            public void onActivityPaused(Activity a) {}
++
++                            @Override
++                            public void onActivityStopped(Activity a) {}
++
++                            @Override
++                            public void onActivitySaveInstanceState(
++                                    Activity a, Bundle b) {}
++
++                            @Override
++                            public void onActivityDestroyed(Activity a) {}
++                        });
++            }
++        } catch (Throwable t) {
++            LcProfiles.logCrash(context, "automation callbacks", t);
++        }
++        try {
++            LcLocalApi.maybeStart(context);
++        } catch (Throwable t) {
++            LcProfiles.logCrash(context, "local api autostart", t);
++        }
++    }
++
++    public static boolean isScenarioRunning() {
++        return sRunning;
++    }
++
++    // ---------- queue + launch ----------
++
++    /** Persist a scenario to run after the profile launch/restart. */
++    public static void queueScenario(Context context, JSONObject scenario) {
++        try {
++            JSONObject pending = new JSONObject();
++            pending.put("name", scenario.optString("name", "Scenario"));
++            pending.put("profileId",
++                    scenario.optString("profileId", ""));
++            pending.put("steps", scenario.optString("steps", ""));
++            pending.put("queuedAt", System.currentTimeMillis());
++            LcProfiles.writeFile(
++                    new File(LcProfiles.dir(context), PENDING_FILE),
++                    pending.toString());
++        } catch (Exception e) {
++            LcProfiles.logCrash(context, "queue scenario", e);
++        }
++    }
++
++    /**
++     * Launch a profile the same way the manager does: same active
++     * profile opens the browser directly; a different profile sets
++     * the active id and restarts the process into the Main alias.
++     * Returns "opened", "restarting", or an error message. When it
++     * returns "restarting" the caller must already have flushed any
++     * response: this method schedules the restart and kills the
++     * process after a short delay on the main thread.
++     */
++    public static String launchProfile(Context context,
++            LcProfiles.Profile profile, String url) {
++        try {
++            String activeId = LcProfiles.activeId(context);
++            if (profile.id.equals(activeId)) {
++                context.startActivity(browserIntent(context, url));
++                return "opened";
++            }
++            LcProfiles.setActiveId(context, profile.id);
++            Intent restart = Intent.makeRestartActivityTask(
++                    new ComponentName(context.getPackageName(),
++                            "com.google.android.apps.chrome.Main"));
++            if (url != null && !url.isEmpty()) {
++                restart.setData(Uri.parse(url));
++            }
++            PendingIntent pending = PendingIntent.getActivity(context, 0,
++                    restart, PendingIntent.FLAG_UPDATE_CURRENT
++                            | PendingIntent.FLAG_IMMUTABLE);
++            AlarmManager alarm = (AlarmManager) context
++                    .getSystemService(Context.ALARM_SERVICE);
++            if (alarm != null) {
++                alarm.set(AlarmManager.RTC,
++                        System.currentTimeMillis() + 1000, pending);
++            }
++            sHandler.postDelayed(
++                    () -> Process.killProcess(Process.myPid()), 800);
++            return "restarting";
++        } catch (Throwable t) {
++            LcProfiles.logCrash(context, "api launch profile", t);
++            return "error: " + t.getMessage();
++        }
++    }
++
++    private static Intent browserIntent(Context context, String url) {
++        Intent intent = new Intent(Intent.ACTION_MAIN);
++        intent.setClassName(context.getPackageName(),
++                "com.google.android.apps.chrome.Main");
++        intent.addCategory(Intent.CATEGORY_DEFAULT);
++        if (url != null && !url.isEmpty()) {
++            intent.setData(Uri.parse(url));
++            intent.setAction(Intent.ACTION_VIEW);
++        }
++        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        return intent;
++    }
++
++    // ---------- runner ----------
++
++    private static void onResumed(Activity activity) {
++        // The manager itself has no getActivityTab(); only browser
++        // activities (ChromeTabbedActivity & friends) do.
++        if (!hasMethod(activity, "getActivityTab")) return;
++        sBrowserActivity = new WeakReference<>(activity);
++        if (sRunning) return;
++        Context context = activity.getApplicationContext();
++        File pendingFile = new File(LcProfiles.dir(context), PENDING_FILE);
++        String text = LcProfiles.readFile(pendingFile);
++        if (text.isEmpty()) return;
++        // Consume first: a crash mid-run must not replay the
++        // scenario on every resume.
++        LcProfiles.writeFile(pendingFile, "");
++        try {
++            JSONObject pending = new JSONObject(text);
++            long age = System.currentTimeMillis()
++                    - pending.optLong("queuedAt", 0);
++            if (age < 0 || age > PENDING_MAX_AGE_MS) {
++                log(context, "pending scenario kedaluwarsa, dibuang");
++                return;
++            }
++            String profileId = pending.optString("profileId", "");
++            if (!profileId.isEmpty()
++                    && !profileId.equals(LcProfiles.activeId(context))) {
++                log(context, "pending scenario untuk profil lain, dibuang");
++                return;
++            }
++            List<String> steps = expandSteps(
++                    pending.optString("steps", ""));
++            if (steps.isEmpty()) return;
++            sRunning = true;
++            log(context, "mulai scenario \""
++                    + pending.optString("name", "") + "\" ("
++                    + steps.size() + " langkah)");
++            waitForTab(context, steps, 0,
++                    System.currentTimeMillis() + TAB_WAIT_TIMEOUT_MS);
++        } catch (Throwable t) {
++            sRunning = false;
++            LcProfiles.logCrash(context, "scenario start", t);
++        }
++    }
++
++    /** Expand ulang N ... selesai blocks (nesting depth <= 3). */
++    static List<String> expandSteps(String stepsText) {
++        List<String> lines = new ArrayList<>();
++        for (String raw : stepsText.split("\n")) {
++            String line = raw.trim();
++            if (!line.isEmpty() && !line.startsWith("#")) lines.add(line);
++        }
++        List<String> out = new ArrayList<>();
++        expandInto(lines, 0, lines.size(), 0, out);
++        if (out.size() > MAX_EXPANDED_STEPS) {
++            return new ArrayList<>(
++                    out.subList(0, MAX_EXPANDED_STEPS));
++        }
++        return out;
++    }
++
++    private static void expandInto(List<String> lines, int from, int to,
++            int depth, List<String> out) {
++        int i = from;
++        while (i < to && out.size() <= MAX_EXPANDED_STEPS) {
++            String line = lines.get(i);
++            String lower = line.toLowerCase(Locale.ROOT);
++            if (lower.startsWith("ulang ") && depth < 3) {
++                int count = parseInt(
++                        lower.substring(6).trim(), 1, MAX_LOOP);
++                int blockEnd = findBlockEnd(lines, i + 1, to);
++                for (int r = 0; r < count; r++) {
++                    expandInto(lines, i + 1, blockEnd, depth + 1, out);
++                }
++                i = blockEnd + 1;
++            } else if (lower.equals("selesai")) {
++                return;
++            } else {
++                out.add(line);
++                i++;
++            }
++        }
++    }
++
++    private static int findBlockEnd(List<String> lines, int from, int to) {
++        int depth = 1;
++        for (int i = from; i < to; i++) {
++            String lower = lines.get(i).toLowerCase(Locale.ROOT);
++            if (lower.startsWith("ulang ")) depth++;
++            if (lower.equals("selesai") && --depth == 0) return i;
++        }
++        return to;
++    }
++
++    private static int parseInt(String text, int min, int max) {
++        try {
++            int v = Integer.parseInt(text.split("\\s+")[0]);
++            return Math.max(min, Math.min(max, v));
++        } catch (Exception e) {
++            return min;
++        }
++    }
++
++    private static void waitForTab(Context context, List<String> steps,
++            int index, long deadlineMs) {
++        Object tab = currentTab();
++        boolean ready = tab != null && webContents(tab) != null
++                && !isLoading(tab);
++        if (ready || System.currentTimeMillis() > deadlineMs) {
++            runStep(context, steps, index);
++            return;
++        }
++        sHandler.postDelayed(
++                () -> waitForTab(context, steps, index, deadlineMs),
++                700);
++    }
++
++    private static void runStep(Context context, List<String> steps,
++            int index) {
++        if (index >= steps.size()) {
++            sRunning = false;
++            log(context, "scenario selesai");
++            return;
++        }
++        String line = steps.get(index);
++        String lower = line.toLowerCase(Locale.ROOT);
++        Runnable next = () -> sHandler.postDelayed(
++                () -> runStep(context, steps, index + 1), STEP_GAP_MS);
++        try {
++            if (lower.startsWith("tunggu ")) {
++                double seconds = parseSeconds(
++                        lower.substring(7).trim());
++                log(context, "tunggu " + seconds + " dtk");
++                sHandler.postDelayed(
++                        () -> runStep(context, steps, index + 1),
++                        (long) (seconds * 1000));
++                return;
++            }
++            if (lower.startsWith("buka ")) {
++                String url = normalizeUrl(line.substring(5).trim());
++                log(context, "buka " + url);
++                if (!loadUrl(url)) {
++                    log(context, "buka gagal: tab tidak tersedia");
++                }
++                // Give the navigation time, then wait for load end
++                // before the next step touches the DOM.
++                sHandler.postDelayed(() -> waitForTab(context, steps,
++                        index + 1,
++                        System.currentTimeMillis()
++                                + TAB_WAIT_TIMEOUT_MS), 1200);
++                return;
++            }
++            String script = scriptFor(line, lower);
++            if (script == null) {
++                log(context, "langkah tidak dikenal, dilewati: " + line);
++                next.run();
++                return;
++            }
++            log(context, line);
++            evalJs(script, result -> {
++                if (result != null && result.contains("notfound")) {
++                    log(context, "  -> elemen tidak ditemukan");
++                }
++                next.run();
++            });
++        } catch (Throwable t) {
++            log(context, "langkah gagal (" + line + "): "
++                    + t.getMessage());
++            next.run();
++        }
++    }
++
++    private static double parseSeconds(String text) {
++        try {
++            double v = Double.parseDouble(text.split("\\s+")[0]);
++            return Math.max(0, Math.min(120, v));
++        } catch (Exception e) {
++            return 1;
++        }
++    }
++
++    private static String normalizeUrl(String url) {
++        if (url.startsWith("http://") || url.startsWith("https://")) {
++            return url;
++        }
++        return "https://" + url;
++    }
++
++    /** JS for klik/klikcss/ketik/scroll steps, null if unknown.
++     *  There is deliberately no raw "js" step: a shared/imported
++     *  scenario must not become arbitrary code in the profile. */
++    private static String scriptFor(String line, String lower) {
++        if (lower.startsWith("klikcss ")) {
++            String selector = line.substring(8).trim();
++            return "(function(){var el=document.querySelector("
++                    + JSONObject.quote(selector)
++                    + ");if(!el)return 'notfound';"
++                    + "el.scrollIntoView({block:'center'});el.click();"
++                    + "return 'ok';})()";
++        }
++        if (lower.startsWith("klik ")) {
++            String text = line.substring(5).trim()
++                    .toLowerCase(Locale.ROOT);
++            return "(function(){var t=" + JSONObject.quote(text) + ";"
++                    + "var els=document.querySelectorAll("
++                    + "'a,button,[role=button],input[type=submit],"
++                    + "input[type=button]');"
++                    + "for(var i=0;i<els.length;i++){var el=els[i];"
++                    + "if(!el.getClientRects().length)continue;"
++                    + "var s=((el.innerText||el.value||"
++                    + "el.getAttribute('aria-label')||'')+'')"
++                    + ".trim().toLowerCase();"
++                    + "if(s.indexOf(t)>=0){"
++                    + "el.scrollIntoView({block:'center'});el.click();"
++                    + "return 'ok';}}return 'notfound';})()";
++        }
++        if (lower.startsWith("ketik ")) {
++            String text = line.substring(6);
++            return "(function(){var t=" + JSONObject.quote(text) + ";"
++                    + "var el=document.activeElement;"
++                    + "function editable(e){return e&&("
++                    + "e.tagName==='TEXTAREA'||e.isContentEditable||"
++                    + "(e.tagName==='INPUT'&&!/hidden|submit|button|"
++                    + "checkbox|radio|file/.test(e.type||'')));}"
++                    + "if(!editable(el)){"
++                    + "var all=document.querySelectorAll("
++                    + "'input,textarea,[contenteditable=true]');"
++                    + "el=null;for(var i=0;i<all.length;i++){"
++                    + "if(editable(all[i])"
++                    + "&&all[i].getClientRects().length)"
++                    + "{el=all[i];break;}}}"
++                    + "if(!el)return 'notfound';el.focus();"
++                    + "if(el.isContentEditable){"
++                    + "document.execCommand('insertText',false,t);"
++                    + "return 'ok';}"
++                    + "var proto=el.tagName==='TEXTAREA'"
++                    + "?window.HTMLTextAreaElement.prototype"
++                    + ":window.HTMLInputElement.prototype;"
++                    + "var setter=Object.getOwnPropertyDescriptor("
++                    + "proto,'value').set;"
++                    + "setter.call(el,(el.value||'')+t);"
++                    + "el.dispatchEvent(new Event('input',"
++                    + "{bubbles:true}));"
++                    + "el.dispatchEvent(new Event('change',"
++                    + "{bubbles:true}));return 'ok';})()";
++        }
++        if (lower.startsWith("scroll")) {
++            String arg = lower.substring(6).trim();
++            String delta;
++            if (arg.startsWith("atas")) {
++                delta = "-window.innerHeight*0.8";
++            } else if (arg.matches("[0-9]+")) {
++                delta = arg;
++            } else {
++                delta = "window.innerHeight*0.8";
++            }
++            return "(function(){window.scrollBy(0," + delta
++                    + ");return 'ok';})()";
++        }
++        return null;
++    }
++
++    // ---------- reflection to the verified Chromium tab APIs ----
++
++    private interface JsResult {
++        void onResult(String jsonResult);
++    }
++
++    private static boolean hasMethod(Object target, String name) {
++        try {
++            target.getClass().getMethod(name);
++            return true;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    private static Object call(Object target, String name,
++            Class<?>[] types, Object... args) throws Exception {
++        Method method = target.getClass().getMethod(name, types);
++        return method.invoke(target, args);
++    }
++
++    private static Object currentTab() {
++        try {
++            Activity activity = sBrowserActivity == null
++                    ? null : sBrowserActivity.get();
++            if (activity == null || activity.isFinishing()) return null;
++            return call(activity, "getActivityTab", new Class<?>[0]);
++        } catch (Throwable t) {
++            return null;
++        }
++    }
++
++    private static Object webContents(Object tab) {
++        try {
++            return call(tab, "getWebContents", new Class<?>[0]);
++        } catch (Throwable t) {
++            return null;
++        }
++    }
++
++    private static boolean isLoading(Object tab) {
++        try {
++            Object v = call(tab, "isLoading", new Class<?>[0]);
++            return v instanceof Boolean && (Boolean) v;
++        } catch (Throwable t) {
++            return false;
++        }
++    }
++
++    private static boolean loadUrl(String url) {
++        try {
++            Object tab = currentTab();
++            if (tab == null) return false;
++            Class<?> paramsClass = Class.forName(
++                    "org.chromium.content_public.browser.LoadUrlParams");
++            Object params = paramsClass
++                    .getConstructor(String.class).newInstance(url);
++            call(tab, "loadUrl", new Class<?>[] {paramsClass}, params);
++            return true;
++        } catch (Throwable t) {
++            return false;
++        }
++    }
++
++    /**
++     * evaluateJavaScriptForTests on the active tab, main thread,
++     * with a one-shot result callback and a timeout so a hung page
++     * cannot stall the scenario forever.
++     */
++    private static void evalJs(String script, JsResult callback) {
++        final boolean[] done = {false};
++        Runnable finish = () -> {
++            if (!done[0]) {
++                done[0] = true;
++                callback.onResult(null);
++            }
++        };
++        try {
++            Object tab = currentTab();
++            Object contents = tab == null ? null : webContents(tab);
++            if (contents == null) {
++                finish.run();
++                return;
++            }
++            Class<?> callbackClass = Class.forName(
++                    "org.chromium.content_public.browser"
++                            + ".JavaScriptCallback");
++            InvocationHandler handler = (proxy, method, args) -> {
++                if ("toString".equals(method.getName())) {
++                    return "LcJsCallback";
++                }
++                if ("hashCode".equals(method.getName())) {
++                    return System.identityHashCode(proxy);
++                }
++                if ("equals".equals(method.getName())) {
++                    return proxy == (args == null ? null : args[0]);
++                }
++                if ("handleJavaScriptResult".equals(method.getName())
++                        && !done[0]) {
++                    done[0] = true;
++                    Object result = args != null && args.length > 0
++                            ? args[0] : null;
++                    callback.onResult(
++                            result == null ? null : result.toString());
++                }
++                return null;
++            };
++            Object jsCallback = Proxy.newProxyInstance(
++                    callbackClass.getClassLoader(),
++                    new Class<?>[] {callbackClass}, handler);
++            call(contents, "evaluateJavaScriptForTests",
++                    new Class<?>[] {String.class, callbackClass},
++                    script, jsCallback);
++            sHandler.postDelayed(finish, JS_TIMEOUT_MS);
++        } catch (Throwable t) {
++            finish.run();
++        }
++    }
++
++    private static void log(Context context, String message) {
++        try {
++            File f = new File(LcProfiles.dir(context), "scenario.log");
++            String old = f.length() > 65536
++                    ? "" : LcProfiles.readFile(f);
++            LcProfiles.writeFile(f,
++                    old + "[" + new java.util.Date() + "] "
++                            + message + "\n");
++        } catch (Exception ignored) {
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java
+new file mode 100644
+index 0000000..5ac6187
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java
+@@ -0,0 +1,119 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lifechanger;
++
++import android.util.Base64;
++
++import org.json.JSONObject;
++
++import java.nio.charset.StandardCharsets;
++import java.security.SecureRandom;
++
++import javax.crypto.Cipher;
++import javax.crypto.SecretKeyFactory;
++import javax.crypto.spec.GCMParameterSpec;
++import javax.crypto.spec.PBEKeySpec;
++import javax.crypto.spec.SecretKeySpec;
++
++/**
++ * Encrypted team-sync backup envelope: the plain backup JSON from
++ * LcProfiles.exportBackup() encrypted with AES-256-GCM under a key
++ * derived from a user password via PBKDF2-HmacSHA256 (120k rounds,
++ * random 16-byte salt, random 12-byte IV per export). The envelope
++ * is plain JSON so it stays easy to audit and to move between
++ * devices; without the password it reveals nothing but its size.
++ * GCM authentication makes a wrong password or a tampered file
++ * fail loudly instead of importing garbage.
++ */
++public final class LcBackupCrypto {
++    private LcBackupCrypto() {}
++
++    private static final int ITERATIONS = 120000;
++    private static final int KEY_BITS = 256;
++    private static final int GCM_TAG_BITS = 128;
++
++    public static boolean isEncrypted(String text) {
++        if (text == null) return false;
++        try {
++            JSONObject root = new JSONObject(text);
++            return root.optBoolean("encrypted", false)
++                    && root.has("data") && root.has("salt")
++                    && root.has("iv");
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /** Returns the envelope text, or "" on failure. */
++    public static String encrypt(String plainText, String password) {
++        try {
++            SecureRandom random = new SecureRandom();
++            byte[] salt = new byte[16];
++            byte[] iv = new byte[12];
++            random.nextBytes(salt);
++            random.nextBytes(iv);
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, deriveKey(password, salt),
++                    new GCMParameterSpec(GCM_TAG_BITS, iv));
++            byte[] data = cipher.doFinal(
++                    plainText.getBytes(StandardCharsets.UTF_8));
++            JSONObject root = new JSONObject();
++            root.put("app", "Life Changer");
++            root.put("version", 2);
++            root.put("encrypted", true);
++            root.put("kdf", "PBKDF2WithHmacSHA256");
++            root.put("iterations", ITERATIONS);
++            root.put("cipher", "AES/GCM/NoPadding");
++            root.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
++            root.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
++            root.put("data", Base64.encodeToString(data, Base64.NO_WRAP));
++            return root.toString(2);
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    /** Returns the plain backup JSON, or "" on wrong password /
++     *  tampered file / malformed envelope. */
++    public static String decrypt(String envelopeText, String password) {
++        try {
++            JSONObject root = new JSONObject(envelopeText);
++            if (!root.optBoolean("encrypted", false)) return "";
++            int iterations = root.optInt("iterations", ITERATIONS);
++            // Refuse absurd work factors from a hostile file.
++            if (iterations < 10000 || iterations > 2000000) return "";
++            byte[] salt = Base64.decode(
++                    root.getString("salt"), Base64.NO_WRAP);
++            byte[] iv = Base64.decode(
++                    root.getString("iv"), Base64.NO_WRAP);
++            byte[] data = Base64.decode(
++                    root.getString("data"), Base64.NO_WRAP);
++            if (salt.length < 8 || iv.length != 12) return "";
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE,
++                    deriveKey(password, salt, iterations),
++                    new GCMParameterSpec(GCM_TAG_BITS, iv));
++            return new String(cipher.doFinal(data),
++                    StandardCharsets.UTF_8);
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    private static SecretKeySpec deriveKey(String password, byte[] salt)
++            throws Exception {
++        return deriveKey(password, salt, ITERATIONS);
++    }
++
++    private static SecretKeySpec deriveKey(String password, byte[] salt,
++            int iterations) throws Exception {
++        PBEKeySpec spec = new PBEKeySpec(
++                password.toCharArray(), salt, iterations, KEY_BITS);
++        byte[] key = SecretKeyFactory
++                .getInstance("PBKDF2WithHmacSHA256")
++                .generateSecret(spec).getEncoded();
++        return new SecretKeySpec(key, "AES");
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java
+new file mode 100644
+index 0000000..45fea3a
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java
+@@ -0,0 +1,370 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lifechanger;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.BufferedReader;
++import java.io.InputStreamReader;
++import java.io.OutputStream;
++import java.net.InetAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.security.SecureRandom;
++import java.util.Locale;
++
++/**
++ * Life Changer local automation API: a tiny pure-Java HTTP server
++ * for tools running on the same device (Termux, adb forward, a
++ * companion app). Security posture, deliberately narrow:
++ *
++ * - OFF by default; only starts when the user enables it in the
++ *   Akun tab (settings "apiEnabled"), and stops when toggled off.
++ * - Binds 127.0.0.1 only (explicit loopback InetAddress), fixed
++ *   port 18765. Nothing on Wi-Fi/LAN can reach it.
++ * - Every endpoint requires the per-install random token in the
++ *   X-LC-Token header (or Authorization: Bearer). Compared in
++ *   constant time. No token, no data: 401 with an empty body.
++ * - Host header must be 127.0.0.1/localhost (DNS-rebinding guard),
++ *   and no CORS headers are ever sent, so a web page cannot read
++ *   responses; the custom token header also forces a preflight
++ *   that this server never answers.
++ * - Requests are size-capped, time-capped, one per connection,
++ *   handled on a single accept thread. Profile payloads never
++ *   include seeds or proxy passwords.
++ *
++ * Endpoints:
++ *   GET  /status            active profile + scenario state
++ *   GET  /profiles          id/name/tag/archived/active/preset
++ *   POST /launch            {"profileId":"p…","url":"https://…"}
++ *   POST /scenario/run      {"name":"…"} queue + launch its profile
++ */
++public final class LcLocalApi {
++    private LcLocalApi() {}
++
++    public static final int PORT = 18765;
++    private static final int MAX_REQUEST_BYTES = 65536;
++    private static final int SOCKET_TIMEOUT_MS = 5000;
++
++    private static ServerSocket sServer;
++    private static Thread sThread;
++    private static Context sContext;
++
++    public static synchronized boolean isRunning() {
++        return sServer != null && !sServer.isClosed();
++    }
++
++    /** Start if the user enabled the API; called at browser start
++     *  and when the Akun toggle flips on. */
++    public static synchronized void maybeStart(Context context) {
++        sContext = context.getApplicationContext();
++        JSONObject settings = LcProfiles.loadSettings(sContext);
++        if (!settings.optBoolean("apiEnabled", false)) return;
++        if (isRunning()) return;
++        ensureToken(sContext);
++        try {
++            sServer = new ServerSocket(PORT, 8,
++                    InetAddress.getByName("127.0.0.1"));
++        } catch (Exception e) {
++            LcProfiles.logCrash(sContext, "local api bind", e);
++            sServer = null;
++            return;
++        }
++        sThread = new Thread(LcLocalApi::acceptLoop, "lc-local-api");
++        sThread.setDaemon(true);
++        sThread.start();
++    }
++
++    public static synchronized void stop() {
++        try {
++            if (sServer != null) sServer.close();
++        } catch (Exception ignored) {
++        }
++        sServer = null;
++        sThread = null;
++    }
++
++    /** Existing token, or generate+store a fresh 256-bit one. */
++    public static String ensureToken(Context context) {
++        JSONObject settings = LcProfiles.loadSettings(context);
++        String token = settings.optString("apiToken", "");
++        if (token.length() >= 32) return token;
++        return regenerateToken(context);
++    }
++
++    public static String regenerateToken(Context context) {
++        byte[] bytes = new byte[32];
++        new SecureRandom().nextBytes(bytes);
++        StringBuilder sb = new StringBuilder();
++        for (byte b : bytes) {
++            sb.append(String.format(Locale.US, "%02x", b));
++        }
++        try {
++            JSONObject settings = LcProfiles.loadSettings(context);
++            settings.put("apiToken", sb.toString());
++            LcProfiles.saveSettings(context, settings);
++        } catch (Exception e) {
++            LcProfiles.logCrash(context, "api token save", e);
++        }
++        return sb.toString();
++    }
++
++    private static void acceptLoop() {
++        while (true) {
++            Socket socket;
++            try {
++                ServerSocket server = sServer;
++                if (server == null || server.isClosed()) return;
++                socket = server.accept();
++            } catch (Exception e) {
++                return; // closed by stop() or fatal bind error
++            }
++            try {
++                handle(socket);
++            } catch (Exception ignored) {
++                // One bad connection must never kill the server.
++            } finally {
++                try {
++                    socket.close();
++                } catch (Exception ignored) {
++                }
++            }
++        }
++    }
++
++    private static void handle(Socket socket) throws Exception {
++        socket.setSoTimeout(SOCKET_TIMEOUT_MS);
++        // Defence in depth: even though we bind loopback, refuse
++        // anything whose peer is not loopback.
++        if (!socket.getInetAddress().isLoopbackAddress()) return;
++        BufferedReader reader = new BufferedReader(
++                new InputStreamReader(socket.getInputStream(),
++                        StandardCharsets.UTF_8));
++        String requestLine = reader.readLine();
++        if (requestLine == null) return;
++        String[] parts = requestLine.split(" ");
++        if (parts.length < 2) return;
++        String method = parts[0].toUpperCase(Locale.US);
++        String path = parts[1];
++        int query = path.indexOf('?');
++        if (query >= 0) path = path.substring(0, query);
++
++        String host = "";
++        String token = "";
++        int contentLength = 0;
++        int headerBytes = 0;
++        String line;
++        while ((line = reader.readLine()) != null && !line.isEmpty()) {
++            headerBytes += line.length();
++            if (headerBytes > MAX_REQUEST_BYTES) return;
++            int colon = line.indexOf(':');
++            if (colon < 0) continue;
++            String name = line.substring(0, colon).trim()
++                    .toLowerCase(Locale.US);
++            String value = line.substring(colon + 1).trim();
++            if (name.equals("host")) host = value;
++            if (name.equals("x-lc-token")) token = value;
++            if (name.equals("authorization")
++                    && value.toLowerCase(Locale.US)
++                            .startsWith("bearer ")) {
++                token = value.substring(7).trim();
++            }
++            if (name.equals("content-length")) {
++                try {
++                    contentLength = Integer.parseInt(value);
++                } catch (Exception ignored) {
++                    contentLength = 0;
++                }
++            }
++        }
++        if (contentLength < 0
++                || contentLength > MAX_REQUEST_BYTES) {
++            respond(socket, 413, "{}");
++            return;
++        }
++        StringBuilder body = new StringBuilder();
++        char[] buf = new char[4096];
++        int remaining = contentLength;
++        while (remaining > 0) {
++            int n = reader.read(buf, 0,
++                    Math.min(buf.length, remaining));
++            if (n < 0) break;
++            body.append(buf, 0, n);
++            remaining -= n;
++        }
++
++        String hostName = host.split(":")[0].toLowerCase(Locale.US);
++        if (!hostName.equals("127.0.0.1")
++                && !hostName.equals("localhost")) {
++            respond(socket, 403, "{}");
++            return;
++        }
++        String expected = LcProfiles.loadSettings(sContext)
++                .optString("apiToken", "");
++        if (expected.isEmpty() || !constantTimeEquals(expected, token)) {
++            respond(socket, 401, "{}");
++            return;
++        }
++
++        try {
++            if (method.equals("GET") && path.equals("/status")) {
++                JSONObject out = new JSONObject();
++                out.put("ok", true);
++                out.put("app", "Life Changer");
++                out.put("apiVersion", 1);
++                out.put("activeProfileId",
++                        LcProfiles.activeId(sContext));
++                out.put("scenarioRunning",
++                        LcAutomation.isScenarioRunning());
++                out.put("profileCount",
++                        LcProfiles.load(sContext).size());
++                respond(socket, 200, out.toString());
++            } else if (method.equals("GET")
++                    && path.equals("/profiles")) {
++                String activeId = LcProfiles.activeId(sContext);
++                JSONArray arr = new JSONArray();
++                for (LcProfiles.Profile p
++                        : LcProfiles.load(sContext)) {
++                    JSONObject o = new JSONObject();
++                    o.put("id", p.id);
++                    o.put("name", p.name);
++                    o.put("tag", p.tag);
++                    o.put("archived", p.archived);
++                    o.put("active", p.id.equals(activeId));
++                    o.put("presetId", p.presetId);
++                    o.put("proxy", p.proxyLabel());
++                    arr.put(o);
++                }
++                JSONObject out = new JSONObject();
++                out.put("profiles", arr);
++                respond(socket, 200, out.toString());
++            } else if (method.equals("POST")
++                    && path.equals("/launch")) {
++                JSONObject request = new JSONObject(body.toString());
++                String profileId =
++                        request.optString("profileId", "");
++                String url = request.optString("url", "");
++                LcProfiles.Profile target = findProfile(profileId);
++                if (target == null) {
++                    respond(socket, 404,
++                            "{\"error\":\"profile not found\"}");
++                    return;
++                }
++                String result = launchOnMainThread(target,
++                        url.isEmpty() ? null : url);
++                JSONObject out = new JSONObject();
++                out.put("ok", !result.startsWith("error"));
++                out.put("result", result);
++                out.put("profileId", target.id);
++                respond(socket, 200, out.toString());
++            } else if (method.equals("POST")
++                    && path.equals("/scenario/run")) {
++                JSONObject request = new JSONObject(body.toString());
++                String name = request.optString("name", "");
++                JSONObject scenario = findScenario(name);
++                if (scenario == null) {
++                    respond(socket, 404,
++                            "{\"error\":\"scenario not found\"}");
++                    return;
++                }
++                LcProfiles.Profile target = findProfile(
++                        scenario.optString("profileId", ""));
++                if (target == null) {
++                    respond(socket, 404,
++                            "{\"error\":\"profile not found\"}");
++                    return;
++                }
++                LcAutomation.queueScenario(sContext, scenario);
++                String result = launchOnMainThread(target, null);
++                JSONObject out = new JSONObject();
++                out.put("ok", !result.startsWith("error"));
++                out.put("result", result);
++                out.put("scenario", name);
++                respond(socket, 200, out.toString());
++            } else {
++                respond(socket, 404, "{\"error\":\"unknown endpoint\"}");
++            }
++        } catch (Exception e) {
++            respond(socket, 400, "{\"error\":\"bad request\"}");
++        }
++    }
++
++    private static LcProfiles.Profile findProfile(String id) {
++        if (!LcProfiles.isValidId(id)) return null;
++        for (LcProfiles.Profile p : LcProfiles.load(sContext)) {
++            if (p.id.equals(id)) return p;
++        }
++        return null;
++    }
++
++    private static JSONObject findScenario(String name) {
++        JSONArray scenarios =
++                LcProfiles.loadArray(sContext, "scenarios.json");
++        for (int i = 0; i < scenarios.length(); i++) {
++            JSONObject s = scenarios.optJSONObject(i);
++            if (s != null && name.equals(s.optString("name", ""))) {
++                return s;
++            }
++        }
++        return null;
++    }
++
++    /** Launch touches activities/process state: main thread only.
++     *  The API thread waits briefly for the result string; a
++     *  profile switch then restarts the process (and this server
++     *  comes back via maybeStart if still enabled). */
++    private static String launchOnMainThread(
++            LcProfiles.Profile target, String url) {
++        final String[] result = {"error: timeout"};
++        final Object lock = new Object();
++        new Handler(Looper.getMainLooper()).post(() -> {
++            String r = LcAutomation.launchProfile(sContext, target, url);
++            synchronized (lock) {
++                result[0] = r;
++                lock.notifyAll();
++            }
++        });
++        synchronized (lock) {
++            try {
++                lock.wait(4000);
++            } catch (InterruptedException ignored) {
++            }
++        }
++        return result[0];
++    }
++
++    private static boolean constantTimeEquals(String a, String b) {
++        if (b == null) return false;
++        return MessageDigest.isEqual(
++                a.getBytes(StandardCharsets.UTF_8),
++                b.getBytes(StandardCharsets.UTF_8));
++    }
++
++    private static void respond(Socket socket, int status, String json)
++            throws Exception {
++        String reason = status == 200 ? "OK"
++                : status == 401 ? "Unauthorized"
++                : status == 403 ? "Forbidden"
++                : status == 404 ? "Not Found"
++                : status == 413 ? "Payload Too Large" : "Bad Request";
++        byte[] payload = json.getBytes(StandardCharsets.UTF_8);
++        OutputStream out = socket.getOutputStream();
++        String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
++                + "Content-Type: application/json\r\n"
++                + "Content-Length: " + payload.length + "\r\n"
++                + "Cache-Control: no-store\r\n"
++                + "Connection: close\r\n\r\n";
++        out.write(head.getBytes(StandardCharsets.UTF_8));
++        out.write(payload);
++        out.flush();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index ab2e3ff..4dbd301 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -19,6 +19,7 @@ import android.os.Process;
+ import android.text.Editable;
+ import android.text.InputType;
+ import android.text.TextWatcher;
++import android.util.Base64;
+ import android.view.Gravity;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -81,6 +82,7 @@ public class LcProfileManagerActivity extends Activity {
+     private static final int REQ_IMPORT_BACKUP = 42;
+     private static final int REQ_EXPORT_COOKIE = 43;
+     private static final int REQ_IMPORT_COOKIE = 44;
++    private static final int REQ_EXPORT_BACKUP_ENC = 45;
+ 
+     private static boolean sRestartNeeded;
+     private static boolean sUnlocked;
+@@ -93,6 +95,8 @@ public class LcProfileManagerActivity extends Activity {
+     private Runnable mBackAction;
+     private LcProfiles.Profile mCookieProfile;
+     private boolean mCookieNetscape;
++    private String mSyncPassword = "";
++    private EditText mSyncPasswordField;
+ 
+     // ---------- view helpers ----------
+ 
+@@ -642,8 +646,10 @@ public class LcProfileManagerActivity extends Activity {
+             EditText language = field(mContent, "Bahasa", "id-ID", p.language);
+             EditText timezone = field(mContent, "Timezone", "Asia/Jakarta",
+                     p.timezone);
+-            Switch geo = toggleRow(mContent, "Geolocation mengikuti proxy",
+-                    "Lokasi persona mengikuti IP proxy", p.geoFollowProxy);
++            Switch geo = toggleRow(mContent, "Geolocation persona",
++                    "Koordinat persona, bukan lokasi HP asli",
++                    p.geoFollowProxy);
++            GeoForm geoForm = addGeoForm(p, timezone);
+             mContent.addView(section("Proxy (opsional)"));
+             Spinner proxySpinner = proxyTypeSpinner(mContent, p);
+             EditText host = field(mContent, "Host proxy", "1.2.3.4", p.proxyHost);
+@@ -671,10 +677,12 @@ public class LcProfileManagerActivity extends Activity {
+                 String tz = timezone.getText().toString().trim();
+                 if (!tz.isEmpty()) p.timezone = tz;
+                 p.geoFollowProxy = geo.isChecked();
++                applyGeoForm(geoForm, p);
+                 applyProxyForm(p, proxySpinner, host, port, user, pass);
+             };
+ 
+             Button test = ghostButton("Tes IP", v -> {
++                if (!applyGeoForm(geoForm, p)) return;
+                 apply.run();
+                 testIp(p);
+             });
+@@ -685,6 +693,7 @@ public class LcProfileManagerActivity extends Activity {
+ 
+             Button save = primaryButton(isNew ? "Buat & Launch" : "Simpan",
+                     v -> {
++                        if (!applyGeoForm(geoForm, p)) return;
+                         apply.run();
+                         if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
+                             toast("Proxy belum lengkap: isi host dan port, "
+@@ -706,6 +715,7 @@ public class LcProfileManagerActivity extends Activity {
+             mContent.addView(save);
+             if (isNew) {
+                 Button saveOnly = ghostButton("Simpan Saja", v -> {
++                    if (!applyGeoForm(geoForm, p)) return;
+                     apply.run();
+                     if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
+                         toast("Proxy belum lengkap: isi host dan port, "
+@@ -758,6 +768,96 @@ public class LcProfileManagerActivity extends Activity {
+         p.proxyPass = pass.getText().toString();
+     }
+ 
++    // ---------- form geolocation persona ----------
++
++    private static final class GeoForm {
++        Spinner citySpinner;
++        EditText latitude;
++        EditText longitude;
++    }
++
++    /** City preset spinner + manual latitude/longitude fields.
++     *  Picking a city fills the coordinates and the timezone field,
++     *  so geo and timezone stay coherent. Empty coordinates mean:
++     *  use the city preset matching the timezone at launch. */
++    private GeoForm addGeoForm(LcProfiles.Profile p, EditText timezoneField) {
++        GeoForm form = new GeoForm();
++        mContent.addView(section("Geolocation persona"));
++        List<String> labels = new ArrayList<>();
++        labels.add("Kota preset (pilih lalu Pakai Kota)");
++        for (LcProfiles.GeoPreset preset : LcProfiles.GEO_PRESETS) {
++            labels.add(preset.label + " · " + preset.timezone);
++        }
++        form.citySpinner = new Spinner(this);
++        form.citySpinner.setAdapter(new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_dropdown_item, labels));
++        form.citySpinner.setBackground(rounded(CARD2, 12));
++        mContent.addView(form.citySpinner);
++        form.latitude = field(mContent, "Latitude",
++                "mis. -6.2088 (kosong = ikut timezone)",
++                p.geoSet ? String.valueOf(p.geoLatitude) : "");
++        form.latitude.setInputType(InputType.TYPE_CLASS_NUMBER
++                | InputType.TYPE_NUMBER_FLAG_DECIMAL
++                | InputType.TYPE_NUMBER_FLAG_SIGNED);
++        form.longitude = field(mContent, "Longitude", "mis. 106.8456",
++                p.geoSet ? String.valueOf(p.geoLongitude) : "");
++        form.longitude.setInputType(InputType.TYPE_CLASS_NUMBER
++                | InputType.TYPE_NUMBER_FLAG_DECIMAL
++                | InputType.TYPE_NUMBER_FLAG_SIGNED);
++        Button applyCity = ghostButton("Pakai Kota Preset", v -> {
++            int index = form.citySpinner.getSelectedItemPosition() - 1;
++            if (index < 0 || index >= LcProfiles.GEO_PRESETS.length) {
++                toast("Pilih kota preset dulu.");
++                return;
++            }
++            LcProfiles.GeoPreset preset = LcProfiles.GEO_PRESETS[index];
++            form.latitude.setText(String.valueOf(preset.latitude));
++            form.longitude.setText(String.valueOf(preset.longitude));
++            if (timezoneField != null) {
++                timezoneField.setText(preset.timezone);
++            }
++            toast("Koordinat + timezone " + preset.label + " dipakai.");
++        });
++        LinearLayout.LayoutParams alp = (LinearLayout.LayoutParams)
++                applyCity.getLayoutParams();
++        alp.topMargin = dp(10);
++        mContent.addView(applyCity);
++        mContent.addView(text("Situs hanya menerima koordinat ini "
++                + "setelah izin lokasi diberikan, seperti biasa. "
++                + "Toggle geolocation di atas mematikan override.",
++                11, FAINT, false));
++        return form;
++    }
++
++    /** Reads the geo form into the profile. Returns false (and
++     *  toasts) when coordinates are half-filled or out of range, so
++     *  the caller aborts the save instead of storing junk. */
++    private boolean applyGeoForm(GeoForm form, LcProfiles.Profile p) {
++        String latText = form.latitude.getText().toString().trim()
++                .replace(',', '.');
++        String lonText = form.longitude.getText().toString().trim()
++                .replace(',', '.');
++        if (latText.isEmpty() && lonText.isEmpty()) {
++            p.geoSet = false;
++            return true;
++        }
++        try {
++            double lat = Double.parseDouble(latText);
++            double lon = Double.parseDouble(lonText);
++            if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
++                throw new NumberFormatException("range");
++            }
++            p.geoLatitude = lat;
++            p.geoLongitude = lon;
++            p.geoSet = true;
++            return true;
++        } catch (Exception e) {
++            toast("Latitude/longitude tidak valid. Latitude -90..90, "
++                    + "longitude -180..180, atau kosongkan keduanya.");
++            return false;
++        }
++    }
++
+     // ---------- layar editor persona ----------
+ 
+     private void personaScreen(LcProfiles.Profile existing) {
+@@ -821,11 +921,10 @@ public class LcProfileManagerActivity extends Activity {
+                     "Noise deterministik dari seed", p.audioNoise);
+             Switch webrtc = toggleRow(mContent, "WebRTC guard",
+                     "IP asli tidak bocor lewat WebRTC", p.webrtcGuard);
+-            Switch geo = toggleRow(mContent, "Geolocation mengikuti proxy",
+-                    "", p.geoFollowProxy);
+-            mContent.addView(text("Toggle tersimpan di persona.json dan "
+-                    + "diterapkan patch engine tahap berikutnya.", 11, FAINT,
+-                    false));
++            Switch geo = toggleRow(mContent, "Geolocation persona",
++                    "Koordinat persona, bukan lokasi HP asli",
++                    p.geoFollowProxy);
++            GeoForm geoForm = addGeoForm(p, timezone);
+ 
+             EditText seed = field(mContent, "Seed", "32 hex", p.seed);
+             Button reroll = ghostButton("Acak Ulang Seed", v ->
+@@ -833,6 +932,7 @@ public class LcProfileManagerActivity extends Activity {
+             mContent.addView(reroll);
+ 
+             Button save = primaryButton("Simpan Persona", v -> {
++                if (!applyGeoForm(geoForm, p)) return;
+                 int pi = presetSpinner.getSelectedItemPosition();
+                 if (pi >= 0 && pi < presets.size()) {
+                     p.presetId = presets.get(pi).id;
+@@ -940,8 +1040,10 @@ public class LcProfileManagerActivity extends Activity {
+                     ? count + " cookie tersimpan untuk profil ini."
+                     : "Belum ada cookie tersimpan untuk profil ini.",
+                     13, MUTED, false));
+-            mContent.addView(text("File cookie tersimpan per profil; "
+-                    + "injeksi ke cookie store engine tahap berikutnya.",
++            mContent.addView(text("Import cookie diinjeksi ke cookie "
++                    + "store profil saat Launch berikutnya. Export membaca "
++                    + "cookie store profil (dump native saat startup), "
++                    + "atau file import bila belum diinjeksi.",
+                     11, FAINT, false));
+             LinearLayout row1 = new LinearLayout(this);
+             row1.setOrientation(LinearLayout.HORIZONTAL);
+@@ -1185,8 +1287,35 @@ public class LcProfileManagerActivity extends Activity {
+                     : "buka https://example.com\ntunggu 3\nscroll bawah\n"
+                             + "tunggu 2");
+             mContent.addView(text("Format: buka <url> · klik <teks> · "
+-                    + "ketik <teks> · scroll bawah/atas · tunggu <detik>",
++                    + "klikcss <selector> · ketik <teks> · "
++                    + "scroll bawah/atas · tunggu <detik> · "
++                    + "ulang <n> … selesai",
+                     11, FAINT, false));
++            LinearLayout templates = new LinearLayout(this);
++            templates.setOrientation(LinearLayout.HORIZONTAL);
++            templates.setPadding(0, dp(10), 0, 0);
++            String[][] inserts = {
++                {"+Klik", "klik "}, {"+Ketik", "ketik "},
++                {"+Scroll", "scroll bawah"}, {"+Tunggu", "tunggu 3"},
++                {"+Ulang", "ulang 3\nscroll bawah\ntunggu 2\nselesai"}
++            };
++            for (String[] insert : inserts) {
++                Button b = smallButton(insert[0], v -> {
++                    String current = steps.getText().toString();
++                    if (!current.isEmpty() && !current.endsWith("\n")) {
++                        current += "\n";
++                    }
++                    steps.setText(current + insert[1] + "\n");
++                    steps.setSelection(steps.getText().length());
++                    steps.requestFocus();
++                });
++                if (templates.getChildCount() == 0) {
++                    b.setLayoutParams(new LinearLayout.LayoutParams(
++                            0, dp(44), 1f));
++                }
++                templates.addView(b);
++            }
++            mContent.addView(templates);
+             Button save = primaryButton("Simpan Scenario", v -> {
+                 try {
+                     JSONObject s = new JSONObject();
+@@ -1244,6 +1373,10 @@ public class LcProfileManagerActivity extends Activity {
+         }
+         toast("Scenario \"" + scenario.optString("name", "") + "\" dimulai"
+                 + (firstUrl != null ? ": " + firstUrl : ""));
++        // Queue the full step list; LcAutomation picks it up when
++        // the browser activity resumes (also after a profile-switch
++        // process restart) and drives the real tab step by step.
++        LcAutomation.queueScenario(this, scenario);
+         launch(target, firstUrl);
+     }
+ 
+@@ -1290,6 +1423,12 @@ public class LcProfileManagerActivity extends Activity {
+         });
+         mContent.addView(exportBackup);
+         Button importBackup = ghostButton("Import Backup", v -> {
++            // Password field is declared below this button in the
++            // layout code; read it lazily via the member set by the
++            // export button or the field listener.
++            mSyncPassword = mSyncPasswordField == null
++                    ? mSyncPassword
++                    : mSyncPasswordField.getText().toString();
+             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+             intent.addCategory(Intent.CATEGORY_OPENABLE);
+             intent.setType("application/json");
+@@ -1303,6 +1442,89 @@ public class LcProfileManagerActivity extends Activity {
+                 importBackup.getLayoutParams();
+         ilp.topMargin = dp(10);
+         mContent.addView(importBackup);
++        EditText syncPassword = field(mContent,
++                "Password sync terenkripsi (untuk tim)",
++                "Minimal 8 karakter", "");
++        syncPassword.setInputType(InputType.TYPE_CLASS_TEXT
++                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        mSyncPasswordField = syncPassword;
++        Button exportEnc = ghostButton(
++                "Export Backup Terenkripsi (AES-GCM)", v -> {
++                    String pw = syncPassword.getText().toString();
++                    if (pw.length() < 8) {
++                        toast("Password sync minimal 8 karakter.");
++                        return;
++                    }
++                    mSyncPassword = pw;
++                    Intent intent =
++                            new Intent(Intent.ACTION_CREATE_DOCUMENT);
++                    intent.addCategory(Intent.CATEGORY_OPENABLE);
++                    intent.setType("application/json");
++                    intent.putExtra(Intent.EXTRA_TITLE,
++                            "lifechanger-backup-encrypted.json");
++                    try {
++                        startActivityForResult(intent,
++                                REQ_EXPORT_BACKUP_ENC);
++                    } catch (Exception e) {
++                        toast("Tidak ada aplikasi file manager.");
++                    }
++                });
++        LinearLayout.LayoutParams elp = (LinearLayout.LayoutParams)
++                exportEnc.getLayoutParams();
++        elp.topMargin = dp(10);
++        mContent.addView(exportEnc);
++        mContent.addView(text("Import backup terenkripsi: isi password "
++                + "di atas dulu, lalu tekan Import Backup. File polos "
++                + "tetap bisa diimport seperti biasa.", 12, FAINT,
++                false));
++
++        mContent.addView(section("API lokal (otomatisasi)"));
++        boolean apiOn = settings.optBoolean("apiEnabled", false);
++        mContent.addView(text("Server HTTP hanya di 127.0.0.1:"
++                + LcLocalApi.PORT + " untuk tool di HP ini / adb "
++                + "forward. Wajib token, mati secara default, tidak "
++                + "bisa diakses dari Wi-Fi.", 12, MUTED, false));
++        Switch apiSwitch = toggleRow(mContent, "Aktifkan API lokal",
++                apiOn && LcLocalApi.isRunning() ? "Berjalan di 127.0.0.1:"
++                        + LcLocalApi.PORT
++                        : "Mati", apiOn);
++        apiSwitch.setOnCheckedChangeListener((button, checked) -> {
++            try {
++                JSONObject st = LcProfiles.loadSettings(this);
++                st.put("apiEnabled", checked);
++                LcProfiles.saveSettings(this, st);
++                if (checked) {
++                    LcLocalApi.maybeStart(this);
++                    toast(LcLocalApi.isRunning()
++                            ? "API lokal jalan di 127.0.0.1:"
++                                    + LcLocalApi.PORT
++                            : "API gagal start (port dipakai?).");
++                } else {
++                    LcLocalApi.stop();
++                    toast("API lokal dimatikan.");
++                }
++                showTab("akun");
++            } catch (Exception e) {
++                toast("Gagal mengubah API lokal.");
++            }
++        });
++        if (apiOn) {
++            String token = LcLocalApi.ensureToken(this);
++            mContent.addView(text("Token (header X-LC-Token):\n"
++                    + token, 12, FAINT, false));
++            mContent.addView(text("Contoh: curl -H \"X-LC-Token: "
++                    + "<token>\" http://127.0.0.1:" + LcLocalApi.PORT
++                    + "/profiles", 12, FAINT, false));
++            Button regen = ghostButton("Buat Token Baru", v -> {
++                LcLocalApi.regenerateToken(this);
++                toast("Token baru dibuat. Token lama tidak berlaku.");
++                showTab("akun");
++            });
++            LinearLayout.LayoutParams rlp2 = (LinearLayout.LayoutParams)
++                    regen.getLayoutParams();
++            rlp2.topMargin = dp(10);
++            mContent.addView(regen);
++        }
+ 
+         mContent.addView(section("Kunci aplikasi"));
+         boolean hasPin = !settings.optString("pinHash", "").isEmpty();
+@@ -1438,6 +1660,9 @@ public class LcProfileManagerActivity extends Activity {
+         toast("Mengetes IP…");
+         new Thread(() -> {
+             String result;
++            double ipLatitude = Double.NaN;
++            double ipLongitude = Double.NaN;
++            String ipTimezone = "";
+             HttpURLConnection conn = null;
+             try {
+                 URL url = new URL("https://ipapi.co/json/");
+@@ -1447,6 +1672,19 @@ public class LcProfileManagerActivity extends Activity {
+                     Proxy proxy = new Proxy(type,
+                             new InetSocketAddress(p.proxyHost, p.proxyPort));
+                     conn = (HttpURLConnection) url.openConnection(proxy);
++                    if (!"socks5".equals(p.proxyType)
++                            && !p.proxyUser.isEmpty()) {
++                        // HTTP/HTTPS proxy auth for the test request.
++                        // SOCKS5 auth is handled by the browser-path
++                        // forwarder; java.net.Proxy cannot carry it, so
++                        // a SOCKS5 test may fail while browsing works.
++                        conn.setRequestProperty("Proxy-Authorization",
++                                "Basic " + Base64.encodeToString(
++                                        (p.proxyUser + ":" + p.proxyPass)
++                                                .getBytes(StandardCharsets
++                                                        .UTF_8),
++                                        Base64.NO_WRAP));
++                    }
+                 } else {
+                     conn = (HttpURLConnection) url.openConnection();
+                 }
+@@ -1471,21 +1709,47 @@ public class LcProfileManagerActivity extends Activity {
+                         + "\nTimezone IP: "
+                         + json.optString("timezone", "?")
+                         + "\nTimezone profil: " + p.timezone
++                        + "\nKoordinat IP: "
++                        + json.optString("latitude", "?") + ", "
++                        + json.optString("longitude", "?")
+                         + "\nLatensi: " + ms + " ms"
+                         + "\nJalur: " + p.proxyLabel();
++                ipLatitude = json.optDouble("latitude", Double.NaN);
++                ipLongitude = json.optDouble("longitude", Double.NaN);
++                ipTimezone = json.optString("timezone", "");
+             } catch (Exception e) {
+                 result = "Tes IP gagal: " + e.getMessage();
+             } finally {
+                 if (conn != null) conn.disconnect();
+             }
+             String msg = result;
++            double lat = ipLatitude;
++            double lon = ipLongitude;
++            String tz = ipTimezone;
+             runOnUiThread(() -> {
+                 if (!isFinishing()) {
+-                    new AlertDialog.Builder(this)
++                    AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                             .setTitle("Hasil Tes IP")
+                             .setMessage(msg)
+-                            .setPositiveButton("OK", null)
+-                            .show();
++                            .setPositiveButton("OK", null);
++                    if (!Double.isNaN(lat) && !Double.isNaN(lon)
++                            && lat >= -90 && lat <= 90
++                            && lon >= -180 && lon <= 180) {
++                        builder.setNeutralButton("Pakai Lokasi IP",
++                                (dialog, which) -> {
++                                    p.geoLatitude = lat;
++                                    p.geoLongitude = lon;
++                                    p.geoSet = true;
++                                    p.geoFollowProxy = true;
++                                    if (!tz.isEmpty()) p.timezone = tz;
++                                    saveProfile(p);
++                                    toast("Koordinat + timezone IP "
++                                            + "disimpan ke profil. Bila "
++                                            + "sedang mengedit, tutup dan "
++                                            + "buka lagi editornya.");
++                                });
++                    }
++                    builder.show();
+                 }
+             });
+         }).start();
+@@ -1565,9 +1829,32 @@ public class LcProfileManagerActivity extends Activity {
+                         writeUri(uri, LcProfiles.exportBackup(this));
+                         message = "Backup diexport.";
+                         break;
++                    case REQ_EXPORT_BACKUP_ENC: {
++                        String envelope = LcBackupCrypto.encrypt(
++                                LcProfiles.exportBackup(this),
++                                mSyncPassword);
++                        if (envelope.isEmpty()) {
++                            message = "Export terenkripsi gagal.";
++                        } else {
++                            writeUri(uri, envelope);
++                            message = "Backup terenkripsi diexport.";
++                        }
++                        break;
++                    }
+                     case REQ_IMPORT_BACKUP:
++                        String backupText = readUri(uri);
++                        if (LcBackupCrypto.isEncrypted(backupText)) {
++                            backupText = LcBackupCrypto.decrypt(
++                                    backupText, mSyncPassword);
++                            if (backupText.isEmpty()) {
++                                message = "Password sync salah atau "
++                                        + "file rusak. Isi password di "
++                                        + "tab Akun lalu import lagi.";
++                                break;
++                            }
++                        }
+                         boolean imported =
+-                                LcProfiles.importBackup(this, readUri(uri));
++                                LcProfiles.importBackup(this, backupText);
+                         if (imported) sRestartNeeded = true;
+                         message = imported
+                                 ? "Backup diimport. Launch profil untuk "
+@@ -1575,10 +1862,8 @@ public class LcProfileManagerActivity extends Activity {
+                                 : "File backup tidak valid.";
+                         break;
+                     case REQ_EXPORT_COOKIE: {
+-                        String stored = LcProfiles.readFile(
+-                                cookieFile(mCookieProfile));
+-                        JSONArray cookies = stored.isEmpty()
+-                                ? new JSONArray() : new JSONArray(stored);
++                        JSONArray cookies = LcProfiles.cookieExport(
++                                this, mCookieProfile);
+                         writeUri(uri, mCookieNetscape
+                                 ? toNetscape(cookies) : cookies.toString(2));
+                         message = cookies.length() + " cookie diexport.";
+@@ -1591,7 +1876,9 @@ public class LcProfileManagerActivity extends Activity {
+                         LcProfiles.writeFile(cookieFile(mCookieProfile),
+                                 cookies.toString());
+                         message = cookies.length() + " cookie diimport ke "
+-                                + "profil " + mCookieProfile.name + ".";
++                                + "profil " + mCookieProfile.name
++                                + ". Launch profil untuk injeksi ke "
++                                + "cookie store.";
+                         break;
+                     }
+                     default:
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index f373281..91c6e1f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -7,6 +7,9 @@ package org.chromium.chrome.browser.lifechanger;
+ import android.app.ActivityManager;
+ import android.content.Context;
+ import android.os.Build;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.util.Base64;
+ import android.util.DisplayMetrics;
+ 
+ import org.chromium.base.CommandLine;
+@@ -22,8 +25,14 @@ import java.io.InputStream;
+ import java.io.PrintWriter;
+ import java.io.StringWriter;
+ import java.nio.charset.StandardCharsets;
++import java.security.KeyStore;
+ import java.security.MessageDigest;
+ import java.security.SecureRandom;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
+ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Locale;
+@@ -59,6 +68,12 @@ public final class LcProfiles {
+         public String language = "id-ID";
+         public String timezone = "Asia/Jakarta";
+         public boolean geoFollowProxy = true;
++        /** Persona coordinates, set manually, from a city preset or
++         *  from the IP test. geoSet=false means: fall back to the
++         *  city preset matching the profile timezone (if any). */
++        public boolean geoSet = false;
++        public double geoLatitude = 0;
++        public double geoLongitude = 0;
+         public boolean canvasNoise = true;
+         public boolean audioNoise = true;
+         public boolean webrtcGuard = true;
+@@ -79,12 +94,17 @@ public final class LcProfiles {
+             o.put("presetId", presetId); o.put("language", language);
+             o.put("timezone", timezone);
+             o.put("geoFollowProxy", geoFollowProxy);
++            o.put("geoSet", geoSet);
++            o.put("geoLatitude", geoLatitude);
++            o.put("geoLongitude", geoLongitude);
+             o.put("canvasNoise", canvasNoise);
+             o.put("audioNoise", audioNoise);
+             o.put("webrtcGuard", webrtcGuard);
+             o.put("proxyType", proxyType); o.put("proxyHost", proxyHost);
+             o.put("proxyPort", proxyPort); o.put("proxyUser", proxyUser);
+-            o.put("proxyPass", proxyPass);
++            // Encrypted at rest with an Android Keystore key (see
++            // encryptSecret); in memory proxyPass stays plaintext.
++            o.put("proxyPass", encryptSecret(proxyPass));
+             return o;
+         }
+ 
+@@ -101,6 +121,13 @@ public final class LcProfiles {
+             p.language = o.optString("language", "id-ID");
+             p.timezone = o.optString("timezone", "Asia/Jakarta");
+             p.geoFollowProxy = o.optBoolean("geoFollowProxy", true);
++            p.geoSet = o.optBoolean("geoSet", false);
++            p.geoLatitude = o.optDouble("geoLatitude", 0);
++            p.geoLongitude = o.optDouble("geoLongitude", 0);
++            if (p.geoLatitude < -90 || p.geoLatitude > 90
++                    || p.geoLongitude < -180 || p.geoLongitude > 180) {
++                p.geoSet = false;
++            }
+             p.canvasNoise = o.optBoolean("canvasNoise", true);
+             p.audioNoise = o.optBoolean("audioNoise", true);
+             p.webrtcGuard = o.optBoolean("webrtcGuard", true);
+@@ -108,7 +135,9 @@ public final class LcProfiles {
+             p.proxyHost = o.optString("proxyHost", "");
+             p.proxyPort = o.optInt("proxyPort", 0);
+             p.proxyUser = o.optString("proxyUser", "");
+-            p.proxyPass = o.optString("proxyPass", "");
++            // Legacy plaintext values pass through unchanged and are
++            // re-encrypted on the next save.
++            p.proxyPass = decryptSecret(o.optString("proxyPass", ""));
+             return p;
+         }
+ 
+@@ -470,6 +499,10 @@ public final class LcProfiles {
+             notes.add("Timezone belum valid.");
+         }
+         if (p.language != null && p.language.length() >= 2) score += 10;
++        if (p.geoFollowProxy && effectiveGeo(p) == null) {
++            notes.add("Geolocation aktif tapi koordinat kosong dan "
++                    + "timezone tidak ada di preset kota.");
++        }
+         if (p.seed != null && p.seed.length() == 32) {
+             score += 15;
+         } else {
+@@ -478,6 +511,80 @@ public final class LcProfiles {
+         return score;
+     }
+ 
++    /** Built-in city coordinates paired with their timezone, so a
++     *  persona's geolocation, timezone and (usually) proxy country
++     *  tell the same story without the user typing coordinates. */
++    public static final class GeoPreset {
++        public final String label;
++        public final String timezone;
++        public final double latitude;
++        public final double longitude;
++
++        GeoPreset(String label, String timezone, double latitude,
++                double longitude) {
++            this.label = label;
++            this.timezone = timezone;
++            this.latitude = latitude;
++            this.longitude = longitude;
++        }
++    }
++
++    public static final GeoPreset[] GEO_PRESETS = {
++        new GeoPreset("Jakarta, Indonesia", "Asia/Jakarta", -6.2088, 106.8456),
++        new GeoPreset("Surabaya, Indonesia", "Asia/Jakarta", -7.2575, 112.7521),
++        new GeoPreset("Bandung, Indonesia", "Asia/Jakarta", -6.9175, 107.6191),
++        new GeoPreset("Medan, Indonesia", "Asia/Jakarta", 3.5952, 98.6722),
++        new GeoPreset("Makassar, Indonesia", "Asia/Makassar", -5.1477, 119.4327),
++        new GeoPreset("Denpasar, Indonesia", "Asia/Makassar", -8.6705, 115.2126),
++        new GeoPreset("Jayapura, Indonesia", "Asia/Jayapura", -2.5502, 140.7017),
++        new GeoPreset("Singapura", "Asia/Singapore", 1.3521, 103.8198),
++        new GeoPreset("Kuala Lumpur, Malaysia", "Asia/Kuala_Lumpur", 3.1390, 101.6869),
++        new GeoPreset("Bangkok, Thailand", "Asia/Bangkok", 13.7563, 100.5018),
++        new GeoPreset("Manila, Filipina", "Asia/Manila", 14.5995, 120.9842),
++        new GeoPreset("Ho Chi Minh, Vietnam", "Asia/Ho_Chi_Minh", 10.8231, 106.6297),
++        new GeoPreset("Tokyo, Jepang", "Asia/Tokyo", 35.6762, 139.6503),
++        new GeoPreset("Sydney, Australia", "Australia/Sydney", -33.8688, 151.2093),
++        new GeoPreset("London, Inggris", "Europe/London", 51.5074, -0.1278),
++        new GeoPreset("Amsterdam, Belanda", "Europe/Amsterdam", 52.3676, 4.9041),
++        new GeoPreset("Berlin, Jerman", "Europe/Berlin", 52.5200, 13.4050),
++        new GeoPreset("New York, AS", "America/New_York", 40.7128, -74.0060),
++        new GeoPreset("Los Angeles, AS", "America/Los_Angeles", 34.0522, -118.2437),
++        new GeoPreset("Sao Paulo, Brasil", "America/Sao_Paulo", -23.5505, -46.6333),
++    };
++
++    public static GeoPreset geoPresetForTimezone(String timezone) {
++        if (timezone != null) {
++            for (GeoPreset preset : GEO_PRESETS) {
++                if (preset.timezone.equals(timezone)) return preset;
++            }
++        }
++        return null;
++    }
++
++    /** Effective persona coordinates {latitude, longitude}, or null
++     *  when the profile has none. Manual/IP coordinates are used
++     *  exactly as set; a timezone city preset gets a small
++     *  seed-stable offset (up to ~2 km) so every profile in Jakarta
++     *  does not report the identical city-centre point. */
++    public static double[] effectiveGeo(Profile profile) {
++        if (profile.geoSet) {
++            return new double[] {profile.geoLatitude, profile.geoLongitude};
++        }
++        GeoPreset preset = geoPresetForTimezone(profile.timezone);
++        if (preset == null) return null;
++        long h = 1469598103934665603L;
++        String seed = profile.seed == null ? "" : profile.seed;
++        for (int i = 0; i < seed.length(); i++) {
++            h ^= seed.charAt(i);
++            h *= 1099511628211L;
++        }
++        double latOffset = ((h & 0xffff) / 65535.0 - 0.5) * 0.036;
++        double lonOffset = (((h >> 16) & 0xffff) / 65535.0 - 0.5) * 0.036;
++        return new double[] {
++            preset.latitude + latOffset, preset.longitude + lonOffset
++        };
++    }
++
+     // ---- Startup ----
+ 
+     /** SharedPreferences name for the active profile. Called from the
+@@ -500,6 +607,10 @@ public final class LcProfiles {
+      *  working at OS level. */
+     public static void applyStartup(Context context) {
+         installCrashLogger(context);
++        // Life Changer automation: scenario runner callbacks + the
++        // opt-in local API (off unless enabled in the Akun tab).
++        // Guarded inside; must never block browser startup.
++        LcAutomation.onBrowserStartup(context);
+         Profile profile;
+         try {
+             profile = activeProfile(context);
+@@ -523,25 +634,234 @@ public final class LcProfiles {
+         } catch (Throwable t) {
+             logCrash(context, "persona switch", t);
+         }
++        try {
++            prepareCookieInjection(context, profile);
++        } catch (Throwable t) {
++            logCrash(context, "cookie injection prepare", t);
++        }
+         try {
+             if (profile.hasProxy()) {
+-                String value = profile.proxyType + "://";
++                // Credentials are NEVER put in the switch: Chromium 159
++                // ignores credentials embedded in proxy settings
++                // (net/docs/proxy.md) and the password would be visible
++                // in the process command line. With a username, Chromium
++                // talks to the loopback LcProxyForwarder, which adds
++                // HTTP Proxy-Authorization or SOCKS5 user/pass auth
++                // upstream. Without a username the upstream is used
++                // directly. If the forwarder cannot start, fall back to
++                // the credential-free switch and Chromium's stock
++                // LoginPrompt dialog handles the 407 challenge.
++                String value = null;
+                 if (!profile.proxyUser.isEmpty()) {
+-                    value += profile.proxyUser;
+-                    if (!profile.proxyPass.isEmpty()) {
+-                        value += ":" + profile.proxyPass;
++                    int localPort = LcProxyForwarder.start(profile);
++                    if (localPort > 0) {
++                        value = "http://127.0.0.1:" + localPort;
+                     }
+-                    value += "@";
+                 }
+-                value += profile.proxyHost + ":" + profile.proxyPort;
++                if (value == null) {
++                    value = profile.proxyType + "://"
++                            + bracketHost(profile.proxyHost.trim())
++                            + ":" + profile.proxyPort;
++                }
+                 CommandLine.getInstance()
+                         .appendSwitchWithValue("proxy-server", value);
+             }
++            // Direct: no proxy switch at all, external VPN untouched.
+         } catch (Throwable t) {
+             logCrash(context, "proxy switch", t);
+         }
+     }
+ 
++    private static String bracketHost(String host) {
++        if (host.contains(":") && !host.startsWith("[")) {
++            return "[" + host + "]";
++        }
++        return host;
++    }
++
++    // ---- Proxy password at rest (Android Keystore) ----
++
++    private static final String KEY_ALIAS = "lc_proxy_pass";
++    private static final String ENC_PREFIX = "enc1:";
++
++    private static SecretKey secretKey() throws Exception {
++        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
++        keyStore.load(null);
++        if (keyStore.containsAlias(KEY_ALIAS)) {
++            return ((KeyStore.SecretKeyEntry) keyStore.getEntry(
++                    KEY_ALIAS, null)).getSecretKey();
++        }
++        KeyGenerator generator = KeyGenerator.getInstance(
++                KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
++        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
++                KeyProperties.PURPOSE_ENCRYPT
++                        | KeyProperties.PURPOSE_DECRYPT)
++                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                .setEncryptionPaddings(
++                        KeyProperties.ENCRYPTION_PADDING_NONE)
++                .build());
++        return generator.generateKey();
++    }
++
++    /** AES-256-GCM via Android Keystore; the key never leaves the
++     *  keystore. Format: enc1:<base64 iv>:<base64 ciphertext>. On any
++     *  failure the plaintext is returned so the profile keeps working
++     *  (profiles.json is already app-private); empty stays empty. */
++    static String encryptSecret(String plain) {
++        if (plain == null || plain.isEmpty()
++                || plain.startsWith(ENC_PREFIX)) {
++            return plain == null ? "" : plain;
++        }
++        try {
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, secretKey());
++            byte[] iv = cipher.getIV();
++            byte[] ciphertext = cipher.doFinal(
++                    plain.getBytes(StandardCharsets.UTF_8));
++            return ENC_PREFIX
++                    + Base64.encodeToString(iv, Base64.NO_WRAP) + ":"
++                    + Base64.encodeToString(ciphertext, Base64.NO_WRAP);
++        } catch (Throwable t) {
++            return plain;
++        }
++    }
++
++    /** Inverse of encryptSecret. Legacy plaintext passes through.
++     *  Undecryptable values (e.g. backup restored on another device,
++     *  where the Keystore key differs) become empty so the user simply
++     *  re-enters the password instead of crashing. */
++    static String decryptSecret(String stored) {
++        if (stored == null || !stored.startsWith(ENC_PREFIX)) {
++            return stored == null ? "" : stored;
++        }
++        try {
++            String[] parts = stored.substring(ENC_PREFIX.length())
++                    .split(":", -1);
++            if (parts.length != 2) return "";
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE, secretKey(),
++                    new GCMParameterSpec(128,
++                            Base64.decode(parts[0], Base64.NO_WRAP)));
++            return new String(cipher.doFinal(
++                    Base64.decode(parts[1], Base64.NO_WRAP)),
++                    StandardCharsets.UTF_8);
++        } catch (Throwable t) {
++            return "";
++        }
++    }
++
++    // ---- Cookie injection / export bridge to native ----
++
++    /** Hands imported cookies to the native profile code. The stored
++     *  per-profile cookies.json (JSON import, or Netscape import already
++     *  converted to JSON by the manager) is wrapped with its SHA-256
++     *  and copied to lc_cookies_pending.json in the profile data dir,
++     *  unless native already reported this exact hash injected in
++     *  lc_cookies_done.txt. Native (ProfileImpl::DoFinalInit) sets each
++     *  cookie through the profile's CookieManager mojo service, then
++     *  writes the done marker and deletes the pending file. Re-injection
++     *  of the same file is idempotent (same name/domain/path overwrites
++     *  itself), and a new import changes the hash so it injects again. */
++    private static void prepareCookieInjection(Context context,
++            Profile profile) {
++        File stored = new File(profileFilesDir(context, profile.id),
++                "cookies.json");
++        String text = readFile(stored);
++        File dataDir = profileDataDir(context, profile.id);
++        File pending = new File(dataDir, "lc_cookies_pending.json");
++        if (text.isEmpty()) {
++            //noinspection ResultOfMethodCallIgnored
++            pending.delete();
++            return;
++        }
++        String hash = sha256Hex(text);
++        String done = readFile(new File(dataDir, "lc_cookies_done.txt"))
++                .trim();
++        if (hash.equals(done)) {
++            //noinspection ResultOfMethodCallIgnored
++            pending.delete();
++            return;
++        }
++        JSONArray cookies;
++        try {
++            cookies = new JSONArray(text);
++        } catch (Exception e) {
++            return;
++        }
++        if (cookies.length() == 0) return;
++        try {
++            JSONObject wrapper = new JSONObject();
++            wrapper.put("sha256", hash);
++            wrapper.put("cookies", cookies);
++            //noinspection ResultOfMethodCallIgnored
++            dataDir.mkdirs();
++            writeFile(pending, wrapper.toString());
++            restrictFile(pending);
++        } catch (Exception ignored) {
++        }
++    }
++
++    /** Cookies to export for a profile: the native dump of the real
++     *  cookie store (lc_cookies_export.json, refreshed by native code
++     *  at every profile startup, after injection) when it reflects the
++     *  latest import; otherwise the stored import file (import not yet
++     *  injected, or profile never launched). */
++    public static JSONArray cookieExport(Context context, Profile profile) {
++        File stored = new File(profileFilesDir(context, profile.id),
++                "cookies.json");
++        String text = readFile(stored);
++        File dataDir = profileDataDir(context, profile.id);
++        boolean importPending = !text.isEmpty() && !sha256Hex(text).equals(
++                readFile(new File(dataDir, "lc_cookies_done.txt")).trim());
++        if (!importPending) {
++            JSONArray dump = parseArray(readFile(
++                    new File(dataDir, "lc_cookies_export.json")));
++            if (dump != null && dump.length() > 0) return dump;
++        }
++        JSONArray storedCookies = parseArray(text);
++        if (storedCookies != null) return storedCookies;
++        JSONArray dump = parseArray(readFile(
++                new File(dataDir, "lc_cookies_export.json")));
++        return dump != null ? dump : new JSONArray();
++    }
++
++    private static JSONArray parseArray(String text) {
++        if (text == null || text.isEmpty()) return null;
++        try {
++            return new JSONArray(text);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static String sha256Hex(String text) {
++        try {
++            byte[] digest = MessageDigest.getInstance("SHA-256")
++                    .digest(text.getBytes(StandardCharsets.UTF_8));
++            StringBuilder sb = new StringBuilder();
++            for (byte x : digest) {
++                sb.append(String.format(Locale.US, "%02x", x));
++            }
++            return sb.toString();
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    private static void restrictFile(File f) {
++        try {
++            //noinspection ResultOfMethodCallIgnored
++            f.setReadable(false, false);
++            //noinspection ResultOfMethodCallIgnored
++            f.setReadable(true, true);
++            //noinspection ResultOfMethodCallIgnored
++            f.setWritable(false, false);
++            //noinspection ResultOfMethodCallIgnored
++            f.setWritable(true, true);
++        } catch (Throwable ignored) {
++        }
++    }
++
+     /** Delivers the active persona to native code in every process
+      *  through one command line switch (format documented in
+      *  base/lc_persona.h). Fields are sanitized so a preset or user
+@@ -567,6 +887,16 @@ public final class LcProfiles {
+                 + ";" + clean(profile.timezone)
+                 + ";" + flags
+                 + ";" + (profile.hasProxy() ? "1" : "0");
++        // Trailing lat/lon microdegrees (empty when unset). Native
++        // also accepts the old 15-field form, so this stays safe if
++        // either side is ever rolled back alone.
++        double[] geo = effectiveGeo(profile);
++        if (geo != null) {
++            value += ";" + Math.round(geo[0] * 1000000.0)
++                    + ";" + Math.round(geo[1] * 1000000.0);
++        } else {
++            value += ";;";
++        }
+         CommandLine.getInstance().appendSwitchWithValue("lc-persona", value);
+     }
+ 
+@@ -606,6 +936,15 @@ public final class LcProfiles {
+             locale.put("language", profile.language);
+             locale.put("timezone", profile.timezone);
+             persona.put("locale", locale);
++            double[] geo = effectiveGeo(profile);
++            if (geo != null) {
++                JSONObject geoJson = new JSONObject();
++                geoJson.put("latitude", geo[0]);
++                geoJson.put("longitude", geo[1]);
++                geoJson.put("source",
++                        profile.geoSet ? "manual-or-ip" : "timezone-preset");
++                persona.put("geolocation", geoJson);
++            }
+             JSONObject fp = new JSONObject();
+             fp.put("canvasNoise", profile.canvasNoise);
+             fp.put("audioNoise", profile.audioNoise);
+@@ -759,6 +1098,10 @@ public final class LcProfiles {
+             root.put("scenarios", loadArray(context, "scenarios.json"));
+             JSONObject settings = loadSettings(context);
+             settings.remove("pinHash");
++            // The local-API token is a per-device secret; a shared
++            // team backup must never carry it to another device.
++            settings.remove("apiToken");
++            settings.remove("apiEnabled");
+             root.put("settings", settings);
+             return root.toString(2);
+         } catch (Exception e) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+new file mode 100644
+index 0000000..368bbe9
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+@@ -0,0 +1,527 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lifechanger;
++
++import android.util.Base64;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.concurrent.Semaphore;
++
++import javax.net.ssl.SSLParameters;
++import javax.net.ssl.SSLSocket;
++import javax.net.ssl.SSLSocketFactory;
++
++/**
++ * Loopback forwarding proxy that adds upstream proxy authentication.
++ *
++ * Why this exists (verified against Chromium 159 source, net/docs/proxy.md):
++ * Chrome "will not use any credentials embedded in the proxy settings", so
++ * --proxy-server=http://user:pass@host:port does not authenticate (and the
++ * password would sit in the process command line), and "No authentication
++ * methods are supported for SOCKSv5 in Chrome". The stock fallback is the
++ * interactive LoginPrompt dialog on every 407 challenge.
++ *
++ * Instead, when the active profile has a proxy username, Chromium is
++ * pointed at http://127.0.0.1:<ephemeral> (no credentials in the switch)
++ * and this forwarder, running in the browser process, speaks to the real
++ * upstream proxy: HTTP/HTTPS proxy with Proxy-Authorization, or SOCKS5
++ * with RFC 1929 username/password sub-negotiation and proxy-side DNS
++ * (domain address type). Credentials live only in this object's memory;
++ * they are never logged and never put on a command line.
++ *
++ * If the upstream still answers 407 (wrong credentials), that response is
++ * passed back to Chromium, which shows its stock LoginPrompt; the retry
++ * then carries the user's Proxy-Authorization header and is forwarded
++ * as-is, so the dialog remains a working fallback.
++ *
++ * Failure to start returns -1 and the caller falls back to a credential
++ * free --proxy-server switch (stock dialog behaviour), never a crash.
++ */
++final class LcProxyForwarder {
++    private static final int MAX_HEADER_BYTES = 64 * 1024;
++    private static final int CONNECT_TIMEOUT_MS = 15_000;
++    private static final int HANDSHAKE_TIMEOUT_MS = 30_000;
++    private static final Semaphore sSlots = new Semaphore(96);
++
++    private final String mType;
++    private final String mHost;
++    private final int mPort;
++    private final String mUser;
++    private final String mPass;
++    private final String mBasicAuth;
++
++    private LcProxyForwarder(LcProfiles.Profile profile) {
++        mType = profile.proxyType;
++        mHost = stripBrackets(profile.proxyHost.trim());
++        mPort = profile.proxyPort;
++        mUser = profile.proxyUser;
++        mPass = profile.proxyPass;
++        mBasicAuth = "Basic " + Base64.encodeToString(
++                (mUser + ":" + mPass).getBytes(StandardCharsets.UTF_8),
++                Base64.NO_WRAP);
++    }
++
++    /** Starts the forwarder; returns the loopback port or -1 on failure. */
++    static synchronized int start(LcProfiles.Profile profile) {
++        try {
++            if (profile.proxyUser.getBytes(StandardCharsets.UTF_8).length > 255
++                    || profile.proxyPass.getBytes(StandardCharsets.UTF_8)
++                            .length > 255) {
++                return -1;
++            }
++            LcProxyForwarder forwarder = new LcProxyForwarder(profile);
++            ServerSocket server = new ServerSocket();
++            server.setReuseAddress(true);
++            server.bind(new InetSocketAddress(
++                    InetAddress.getByName("127.0.0.1"), 0), 64);
++            int port = server.getLocalPort();
++            Thread accept = new Thread(() -> forwarder.acceptLoop(server),
++                    "lc-proxy-accept");
++            accept.setDaemon(true);
++            accept.start();
++            // The accept thread holds the forwarder for the process
++            // lifetime; profile switch restarts the process.
++            return port;
++        } catch (Throwable t) {
++            return -1;
++        }
++    }
++
++    private void acceptLoop(ServerSocket server) {
++        while (!server.isClosed()) {
++            Socket client;
++            try {
++                client = server.accept();
++            } catch (IOException e) {
++                return;
++            }
++            if (!sSlots.tryAcquire()) {
++                closeQuietly(client);
++                continue;
++            }
++            Thread worker = new Thread(() -> {
++                try {
++                    handle(client);
++                } catch (Throwable ignored) {
++                    // A failed connection must never take the browser down
++                    // and must never log credentials.
++                } finally {
++                    sSlots.release();
++                    closeQuietly(client);
++                }
++            }, "lc-proxy-conn");
++            worker.setDaemon(true);
++            worker.start();
++        }
++    }
++
++    private void handle(Socket client) throws IOException {
++        client.setTcpNoDelay(true);
++        client.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
++        InputStream clientIn = client.getInputStream();
++        OutputStream clientOut = client.getOutputStream();
++        String headerBlock = readHeaderBlock(clientIn);
++        if (headerBlock == null) return;
++        String[] lines = headerBlock.split("\r\n|\n");
++        if (lines.length == 0) return;
++        String[] requestParts = lines[0].split(" ", 3);
++        if (requestParts.length < 2) return;
++        String method = requestParts[0].toUpperCase(Locale.US);
++        String target = requestParts[1];
++        String version = requestParts.length > 2 ? requestParts[2] : "HTTP/1.1";
++        String clientAuth = headerValue(lines, "Proxy-Authorization");
++        String auth = clientAuth != null ? clientAuth : mBasicAuth;
++
++        boolean connect = "CONNECT".equals(method);
++        String targetHost;
++        int targetPort;
++        String originPath = "/";
++        if (connect) {
++            String[] hostPort = splitHostPort(target, 443);
++            targetHost = hostPort[0];
++            targetPort = Integer.parseInt(hostPort[1]);
++        } else {
++            String[] parsed = parseAbsoluteTarget(target);
++            if (parsed == null) {
++                writeSimple(clientOut, 400, "Bad Request");
++                return;
++            }
++            targetHost = parsed[0];
++            targetPort = Integer.parseInt(parsed[1]);
++            originPath = parsed[2];
++        }
++        if (targetHost.isEmpty() || targetPort <= 0 || targetPort > 65535) {
++            writeSimple(clientOut, 400, "Bad Request");
++            return;
++        }
++
++        Socket upstream = null;
++        try {
++            if ("socks5".equals(mType)) {
++                upstream = openSocks5(targetHost, targetPort);
++                OutputStream upOut = upstream.getOutputStream();
++                if (connect) {
++                    writeAscii(clientOut,
++                            "HTTP/1.1 200 Connection Established\r\n\r\n");
++                } else {
++                    writeAscii(upOut, method + " " + originPath + " "
++                            + version + "\r\n");
++                    writeForwardedHeaders(upOut, lines, null, true);
++                    writeAscii(upOut, "\r\n");
++                }
++            } else {
++                upstream = openHttpProxy();
++                InputStream upIn = upstream.getInputStream();
++                OutputStream upOut = upstream.getOutputStream();
++                if (connect) {
++                    writeAscii(upOut, "CONNECT " + target + " HTTP/1.1\r\n"
++                            + "Host: " + target + "\r\n"
++                            + "Proxy-Authorization: " + auth + "\r\n"
++                            + "Proxy-Connection: keep-alive\r\n\r\n");
++                    String response = readHeaderBlock(upIn);
++                    if (response == null) {
++                        writeSimple(clientOut, 502, "Bad Gateway");
++                        return;
++                    }
++                    int status = statusCode(response);
++                    if (status < 200 || status >= 300) {
++                        // Includes 407: hand it to Chromium so its stock
++                        // LoginPrompt can ask the user; the retry carries
++                        // Proxy-Authorization and is forwarded as-is.
++                        writeAscii(clientOut, response + "\r\n\r\n");
++                        return;
++                    }
++                    writeAscii(clientOut,
++                            "HTTP/1.1 200 Connection Established\r\n\r\n");
++                } else {
++                    writeAscii(upOut, method + " " + target + " " + version
++                            + "\r\n");
++                    writeForwardedHeaders(upOut, lines, auth, false);
++                    writeAscii(upOut, "\r\n");
++                }
++            }
++            client.setSoTimeout(0);
++            upstream.setSoTimeout(0);
++            tunnel(client, upstream);
++        } finally {
++            closeQuietly(upstream);
++        }
++    }
++
++    private Socket openHttpProxy() throws IOException {
++        Socket socket = new Socket();
++        socket.setTcpNoDelay(true);
++        socket.connect(new InetSocketAddress(mHost, mPort),
++                CONNECT_TIMEOUT_MS);
++        socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
++        if ("https".equals(mType)) {
++            SSLSocketFactory factory =
++                    (SSLSocketFactory) SSLSocketFactory.getDefault();
++            SSLSocket tls = (SSLSocket) factory.createSocket(
++                    socket, mHost, mPort, true);
++            SSLParameters params = tls.getSSLParameters();
++            params.setEndpointIdentificationAlgorithm("HTTPS");
++            tls.setSSLParameters(params);
++            tls.startHandshake();
++            return tls;
++        }
++        return socket;
++    }
++
++    private Socket openSocks5(String targetHost, int targetPort)
++            throws IOException {
++        Socket socket = new Socket();
++        socket.setTcpNoDelay(true);
++        socket.connect(new InetSocketAddress(mHost, mPort),
++                CONNECT_TIMEOUT_MS);
++        socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
++        InputStream in = socket.getInputStream();
++        OutputStream out = socket.getOutputStream();
++        boolean hasUser = !mUser.isEmpty();
++        // Greeting: version 5, methods [no-auth] or [no-auth, user/pass].
++        out.write(hasUser ? new byte[] {5, 2, 0, 2} : new byte[] {5, 1, 0});
++        out.flush();
++        int version = readByte(in);
++        int method = readByte(in);
++        if (version != 5 || method == 0xFF) {
++            throw new IOException("socks5 method rejected");
++        }
++        if (method == 2) {
++            byte[] user = mUser.getBytes(StandardCharsets.UTF_8);
++            byte[] pass = mPass.getBytes(StandardCharsets.UTF_8);
++            ByteArrayOutputStream auth = new ByteArrayOutputStream();
++            auth.write(1);
++            auth.write(user.length);
++            auth.write(user);
++            auth.write(pass.length);
++            auth.write(pass);
++            out.write(auth.toByteArray());
++            out.flush();
++            if (readByte(in) != 1 || readByte(in) != 0) {
++                throw new IOException("socks5 auth rejected");
++            }
++        } else if (method != 0) {
++            throw new IOException("socks5 method unsupported");
++        }
++        // CONNECT with domain address type: DNS stays on the proxy side,
++        // matching Chromium's own SOCKS5 behaviour. IPv4 literals use
++        // address type 1.
++        ByteArrayOutputStream request = new ByteArrayOutputStream();
++        request.write(5);
++        request.write(1);
++        request.write(0);
++        byte[] ipv4 = parseIpv4(targetHost);
++        if (ipv4 != null) {
++            request.write(1);
++            request.write(ipv4);
++        } else {
++            byte[] host = stripBrackets(targetHost)
++                    .getBytes(StandardCharsets.UTF_8);
++            if (host.length == 0 || host.length > 255) {
++                throw new IOException("socks5 target host invalid");
++            }
++            request.write(3);
++            request.write(host.length);
++            request.write(host);
++        }
++        request.write((targetPort >> 8) & 0xFF);
++        request.write(targetPort & 0xFF);
++        out.write(request.toByteArray());
++        out.flush();
++        if (readByte(in) != 5) throw new IOException("socks5 reply invalid");
++        int reply = readByte(in);
++        readByte(in);  // reserved
++        int addressType = readByte(in);
++        if (reply != 0) throw new IOException("socks5 connect rejected");
++        int skip;
++        if (addressType == 1) {
++            skip = 4;
++        } else if (addressType == 3) {
++            skip = readByte(in);
++        } else if (addressType == 4) {
++            skip = 16;
++        } else {
++            throw new IOException("socks5 reply address invalid");
++        }
++        for (int i = 0; i < skip + 2; i++) readByte(in);
++        return socket;
++    }
++
++    private static void tunnel(Socket client, Socket upstream)
++            throws IOException {
++        Thread up = new Thread(() -> pump(client, upstream), "lc-proxy-up");
++        up.setDaemon(true);
++        up.start();
++        pump(upstream, client);
++        closeQuietly(client);
++        closeQuietly(upstream);
++        try {
++            up.join(1000);
++        } catch (InterruptedException ignored) {
++            Thread.currentThread().interrupt();
++        }
++    }
++
++    private static void pump(Socket from, Socket to) {
++        byte[] buffer = new byte[32 * 1024];
++        try {
++            InputStream in = from.getInputStream();
++            OutputStream out = to.getOutputStream();
++            int n;
++            while ((n = in.read(buffer)) > 0) {
++                out.write(buffer, 0, n);
++                out.flush();
++            }
++        } catch (IOException ignored) {
++        } finally {
++            try {
++                to.shutdownOutput();
++            } catch (IOException ignored) {
++            }
++        }
++    }
++
++    /** Reads one header block byte by byte so no tunnel bytes are eaten. */
++    private static String readHeaderBlock(InputStream in) throws IOException {
++        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
++        int matched = 0;
++        int b;
++        while ((b = in.read()) >= 0) {
++            buffer.write(b);
++            if (buffer.size() > MAX_HEADER_BYTES) return null;
++            if ((matched == 0 && b == '\r') || (matched == 1 && b == '\n')
++                    || (matched == 2 && b == '\r')
++                    || (matched == 3 && b == '\n')) {
++                matched++;
++                if (matched == 4) break;
++            } else if (b == '\r') {
++                matched = 1;
++            } else {
++                matched = 0;
++            }
++        }
++        if (buffer.size() == 0) return null;
++        String text = new String(buffer.toByteArray(),
++                StandardCharsets.ISO_8859_1);
++        return text.replaceAll("(\r\n|\n)+$", "");
++    }
++
++    private static void writeForwardedHeaders(OutputStream out, String[] lines,
++            String auth, boolean originForm) throws IOException {
++        List<String> kept = new ArrayList<>();
++        for (int i = 1; i < lines.length; i++) {
++            String line = lines[i];
++            int colon = line.indexOf(':');
++            if (colon <= 0) continue;
++            String name = line.substring(0, colon).trim()
++                    .toLowerCase(Locale.US);
++            if (name.equals("proxy-authorization")
++                    || name.equals("proxy-connection")) {
++                continue;
++            }
++            if (originForm && name.equals("connection")) continue;
++            kept.add(line);
++        }
++        for (String line : kept) writeAscii(out, line + "\r\n");
++        if (auth != null) {
++            writeAscii(out, "Proxy-Authorization: " + auth + "\r\n");
++            writeAscii(out, "Proxy-Connection: keep-alive\r\n");
++        }
++        if (originForm) writeAscii(out, "Connection: close\r\n");
++    }
++
++    private static String headerValue(String[] lines, String wanted) {
++        for (int i = 1; i < lines.length; i++) {
++            int colon = lines[i].indexOf(':');
++            if (colon <= 0) continue;
++            if (lines[i].substring(0, colon).trim()
++                    .equalsIgnoreCase(wanted)) {
++                return lines[i].substring(colon + 1).trim();
++            }
++        }
++        return null;
++    }
++
++    private static int statusCode(String response) {
++        try {
++            String[] parts = response.split("\r\n|\n")[0].split(" ", 3);
++            return Integer.parseInt(parts[1]);
++        } catch (Exception e) {
++            return 0;
++        }
++    }
++
++    /** Returns {host, port} for host:port, [ipv6]:port or bare host. */
++    private static String[] splitHostPort(String authority, int defaultPort) {
++        String value = authority.trim();
++        int at = value.lastIndexOf('@');
++        if (at >= 0) value = value.substring(at + 1);
++        if (value.startsWith("[")) {
++            int close = value.indexOf(']');
++            if (close > 0) {
++                String host = value.substring(1, close);
++                int port = defaultPort;
++                if (close + 1 < value.length()
++                        && value.charAt(close + 1) == ':') {
++                    port = parsePort(value.substring(close + 2), defaultPort);
++                }
++                return new String[] {host, String.valueOf(port)};
++            }
++        }
++        int colon = value.lastIndexOf(':');
++        if (colon > 0 && value.indexOf(':') == colon) {
++            return new String[] {value.substring(0, colon),
++                    String.valueOf(parsePort(value.substring(colon + 1),
++                            defaultPort))};
++        }
++        return new String[] {value, String.valueOf(defaultPort)};
++    }
++
++    /** Returns {host, port, originPath} for an absolute-form target. */
++    private static String[] parseAbsoluteTarget(String target) {
++        int schemeEnd = target.indexOf("://");
++        if (schemeEnd < 0) return null;
++        String rest = target.substring(schemeEnd + 3);
++        int slash = rest.indexOf('/');
++        String authority = slash >= 0 ? rest.substring(0, slash) : rest;
++        String path = slash >= 0 ? rest.substring(slash) : "/";
++        int defaultPort = target.regionMatches(true, 0, "https", 0, 5)
++                ? 443 : 80;
++        String[] hostPort = splitHostPort(authority, defaultPort);
++        return new String[] {hostPort[0], hostPort[1], path};
++    }
++
++    private static int parsePort(String text, int fallback) {
++        try {
++            int port = Integer.parseInt(text.trim());
++            return port > 0 && port <= 65535 ? port : fallback;
++        } catch (Exception e) {
++            return fallback;
++        }
++    }
++
++    private static byte[] parseIpv4(String host) {
++        String[] parts = host.split("\\.", -1);
++        if (parts.length != 4) return null;
++        byte[] out = new byte[4];
++        for (int i = 0; i < 4; i++) {
++            try {
++                int value = Integer.parseInt(parts[i]);
++                if (value < 0 || value > 255
++                        || !parts[i].equals(String.valueOf(value))) {
++                    return null;
++                }
++                out[i] = (byte) value;
++            } catch (Exception e) {
++                return null;
++            }
++        }
++        return out;
++    }
++
++    static String stripBrackets(String host) {
++        if (host != null && host.startsWith("[") && host.endsWith("]")) {
++            return host.substring(1, host.length() - 1);
++        }
++        return host == null ? "" : host;
++    }
++
++    private static int readByte(InputStream in) throws IOException {
++        int value = in.read();
++        if (value < 0) throw new IOException("unexpected eof");
++        return value;
++    }
++
++    private static void writeSimple(OutputStream out, int status,
++            String text) throws IOException {
++        writeAscii(out, "HTTP/1.1 " + status + " " + text
++                + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
++    }
++
++    private static void writeAscii(OutputStream out, String text)
++            throws IOException {
++        out.write(text.getBytes(StandardCharsets.ISO_8859_1));
++        out.flush();
++    }
++
++    private static void closeQuietly(Socket socket) {
++        if (socket == null) return;
++        try {
++            socket.close();
++        } catch (IOException ignored) {
++        }
++    }
++}
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 5683a13..9798a06 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -19,6 +19,9 @@
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/values.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+@@ -183,6 +186,12 @@
+ #include "content/public/common/content_constants.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
++#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_constants.h"
++#include "net/cookies/cookie_options.h"
++#include "net/cookies/cookie_util.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++#include "url/gurl.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "pdf/buildflags.h"
+ #include "printing/buildflags/buildflags.h"
+@@ -357,6 +366,238 @@ GetTestingCloudPolicyManagerFactory() {
+ }
+ #endif
+ 
++
++// ---- Life Changer cookie injection / export ----
++//
++// Java (LcProfiles.prepareCookieInjection) copies the profile's imported
++// cookies.json, wrapped with its SHA-256, to lc_cookies_pending.json in
++// the per-profile data directory (app_lc_<id>) before native startup.
++// Here, once the profile exists, each cookie is set through the
++// profile's own network::mojom::CookieManager (the real cookie store;
++// Android WebView's android.webkit.CookieManager is a different store
++// and is deliberately not used), the done marker is written so the same
++// import is not re-injected on the next launch, and the pending file is
++// deleted. A dump of the store is written to lc_cookies_export.json for
++// the manager's export. Everything is guarded: any failure leaves the
++// stock profile untouched. Only Life Changer profile directories
++// (app_lc_*) are considered, so system/guest/desktop profiles no-op.
++
++base::FilePath LcProfileDataDir(const base::FilePath& profile_path) {
++  if (profile_path.BaseName().value().rfind("app_lc_", 0) == 0) {
++    return profile_path;
++  }
++  base::FilePath parent = profile_path.DirName();
++  if (parent.BaseName().value().rfind("app_lc_", 0) == 0) {
++    return parent;
++  }
++  return base::FilePath();
++}
++
++std::string LcJsonString(const base::DictValue& dict, const char* key) {
++  const std::string* value = dict.FindString(key);
++  return value ? *value : std::string();
++}
++
++bool LcJsonBool(const base::DictValue& dict, const char* key) {
++  return dict.FindBool(key).value_or(false);
++}
++
++double LcJsonNumber(const base::DictValue& dict, const char* key) {
++  if (std::optional<double> value = dict.FindDouble(key)) {
++    return *value;
++  }
++  if (std::optional<int> value = dict.FindInt(key)) {
++    return static_cast<double>(*value);
++  }
++  return 0;
++}
++
++net::CookieSameSite LcParseSameSite(const std::string& raw, bool secure) {
++  std::string value = base::ToLowerASCII(raw);
++  if (value.find("strict") != std::string::npos) {
++    return net::CookieSameSite::STRICT_MODE;
++  }
++  if (value.find("lax") != std::string::npos) {
++    return net::CookieSameSite::LAX_MODE;
++  }
++  if (value.find("no_restriction") != std::string::npos ||
++      value == "none") {
++    // SameSite=None requires Secure; downgrade instead of rejection.
++    return secure ? net::CookieSameSite::NO_RESTRICTION
++                  : net::CookieSameSite::UNSPECIFIED;
++  }
++  return net::CookieSameSite::UNSPECIFIED;
++}
++
++bool LcValidCookieToken(const std::string& value, bool is_name) {
++  if (value.empty() || value.size() > 4096) {
++    return false;
++  }
++  for (char c : value) {
++    if (c == ';' || c == '\r' || c == '\n' || c == '\0') {
++      return false;
++    }
++    if (is_name && (c == '=' || c == ' ' || c == '\t')) {
++      return false;
++    }
++  }
++  return true;
++}
++
++void LcWriteFileBlocking(base::FilePath path, std::string contents) {
++  base::WriteFile(path, contents);
++}
++
++void LcDumpCookiesForExport(base::FilePath export_path,
++                            const net::CookieList& cookies) {
++  base::ListValue list;
++  for (const net::CanonicalCookie& cookie : cookies) {
++    base::DictValue entry;
++    entry.Set("name", cookie.Name());
++    entry.Set("value", cookie.Value());
++    entry.Set("domain", cookie.Domain());
++    entry.Set("path", cookie.Path());
++    entry.Set("secure", cookie.SecureAttribute());
++    entry.Set("httpOnly", cookie.IsHttpOnly());
++    entry.Set("hostOnly", cookie.Domain().empty() ||
++                              cookie.Domain().front() != '.');
++    entry.Set("session", !cookie.IsPersistent());
++    entry.Set("expirationDate",
++              cookie.IsPersistent()
++                  ? cookie.ExpiryDate().InSecondsFSinceUnixEpoch()
++                  : 0.0);
++    std::string same_site = "unspecified";
++    if (cookie.SameSite() == net::CookieSameSite::NO_RESTRICTION) {
++      same_site = "no_restriction";
++    } else if (cookie.SameSite() == net::CookieSameSite::LAX_MODE) {
++      same_site = "lax";
++    } else if (cookie.SameSite() == net::CookieSameSite::STRICT_MODE) {
++      same_site = "strict";
++    }
++    entry.Set("sameSite", same_site);
++    list.Append(std::move(entry));
++  }
++  std::string json;
++  if (!base::JSONWriter::Write(base::Value(std::move(list)), &json)) {
++    return;
++  }
++  base::ThreadPool::PostTask(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++      base::BindOnce(&LcWriteFileBlocking, export_path, std::move(json)));
++}
++
++void LcInjectCookiesAndDump(content::StoragePartition* partition,
++                            const base::FilePath& profile_path) {
++  if (!partition) {
++    return;
++  }
++  base::FilePath data_dir = LcProfileDataDir(profile_path);
++  if (data_dir.empty()) {
++    return;
++  }
++  network::mojom::CookieManager* cookie_manager =
++      partition->GetCookieManagerForBrowserProcess();
++  if (!cookie_manager) {
++    return;
++  }
++  base::FilePath pending = data_dir.AppendASCII("lc_cookies_pending.json");
++  std::string contents;
++  {
++    ScopedAllowBlockingForProfile allow_blocking;
++    base::ReadFileToStringWithMaxSize(pending, &contents, 4 << 20);
++  }
++  if (!contents.empty()) {
++    std::optional<base::Value> parsed = base::JSONReader::Read(contents);
++    if (parsed && parsed->is_dict()) {
++      const base::DictValue& root = parsed->GetDict();
++      std::string sha = LcJsonString(root, "sha256");
++      const base::ListValue* cookies = root.FindList("cookies");
++      if (cookies) {
++        base::Time now = base::Time::Now();
++        size_t count = 0;
++        for (const base::Value& item : *cookies) {
++          if (!item.is_dict() || ++count > 5000) {
++            continue;
++          }
++          const base::DictValue& entry = item.GetDict();
++          std::string name = LcJsonString(entry, "name");
++          std::string value = LcJsonString(entry, "value");
++          std::string domain = LcJsonString(entry, "domain");
++          std::string path = LcJsonString(entry, "path");
++          if (path.empty() || path.front() != '/') {
++            path = "/";
++          }
++          bool secure = LcJsonBool(entry, "secure");
++          bool http_only = LcJsonBool(entry, "httpOnly");
++          if (!LcValidCookieToken(name, /*is_name=*/true) ||
++              value.size() > 4096 ||
++              !LcValidCookieToken(value.empty() ? "x" : value,
++                                  /*is_name=*/false) ||
++              domain.empty() || domain.size() > 255) {
++            continue;
++          }
++          std::string host = domain;
++          if (!host.empty() && host.front() == '.') {
++            host.erase(host.begin());
++          }
++          if (LcJsonBool(entry, "hostOnly")) {
++            domain = host;
++          }
++          double expiry = LcJsonNumber(entry, "expirationDate");
++          if (expiry == 0) {
++            expiry = LcJsonNumber(entry, "expires");
++          }
++          if (expiry > 1e12) {
++            expiry /= 1000.0;  // milliseconds since epoch
++          }
++          base::Time expiration;
++          if (expiry > 0) {
++            expiration = base::Time::FromSecondsSinceUnixEpoch(expiry);
++            if (expiration <= now) {
++              continue;  // Never resurrect/delete via expired import.
++            }
++          }
++          GURL url = net::cookie_util::CookieDomainAndPathToURL(
++              domain, path, /*is_https=*/true);
++          if (!url.is_valid()) {
++            url = GURL("https://" + host + path);
++          }
++          if (!url.is_valid()) {
++            continue;
++          }
++          std::unique_ptr<net::CanonicalCookie> cookie =
++              net::CanonicalCookie::CreateSanitizedCookie(
++                  url, name, value, domain, path, now, expiration, now,
++                  secure, http_only,
++                  LcParseSameSite(LcJsonString(entry, "sameSite"), secure),
++                  net::COOKIE_PRIORITY_DEFAULT, std::nullopt, nullptr);
++          if (!cookie || !cookie->IsCanonical()) {
++            continue;
++          }
++          cookie_manager->SetCanonicalCookie(
++              *cookie, url, net::CookieOptions::MakeAllInclusive(),
++              network::mojom::CookieManager::SetCanonicalCookieCallback());
++        }
++      }
++      // Mark this exact import injected (idempotent re-runs only happen
++      // if the process died before this point, and re-setting the same
++      // name/domain/path simply overwrites itself).
++      ScopedAllowBlockingForProfile allow_blocking;
++      if (!sha.empty()) {
++        base::WriteFile(data_dir.AppendASCII("lc_cookies_done.txt"), sha);
++      }
++      base::DeleteFile(pending);
++    }
++  }
++  // Refresh the export dump from the real store. Mojo ordering on this
++  // pipe means the sets above are applied before this get is served.
++  cookie_manager->GetAllCookies(base::BindOnce(
++      &LcDumpCookiesForExport,
++      data_dir.AppendASCII("lc_cookies_export.json")));
++}
++
+ }  // namespace
+ 
+ // static
+@@ -859,6 +1100,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+   auto* db_provider = GetDefaultStoragePartition()->GetProtoDatabaseProvider();
+   key_->SetProtoDatabaseProvider(db_provider);
+ 
++  // Life Changer: inject imported cookies into this profile's cookie
++  // store and refresh the export dump (no-op for non-LC profiles).
++  LcInjectCookiesAndDump(GetDefaultStoragePartition(), GetPath());
++
+   // The WebDistillerViewerSource is not a normal WebUI so it must be registered
+   // as a URLDataSource early.
+   reader_mode::RegisterViewerSource(this);
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 96ffb8b..2c293ba 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -34,6 +34,7 @@
+ #include <utility>
+ 
+ #include "base/feature_list.h"
++#include "base/lc_persona.h"
+ #include "cc/input/snap_selection_strategy.h"
+ #include "components/viz/common/surfaces/tracked_element_rects.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -3518,7 +3519,24 @@ DOMRectList* Element::getClientRects() {
+     GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                      *element_layout_object);
+   }
+-  return MakeGarbageCollected<DOMRectList>(rects);
++  DOMRectList* result = MakeGarbageCollected<DOMRectList>(rects);
++  // Life Changer rect noise on the values handed to JS only;
++  // layout and internal geometry stay stock. Noise is a pure
++  // function of seed + geometry, so this agrees with
++  // getBoundingClientRect for the same element.
++  for (unsigned i = 0; i < result->length(); ++i) {
++    DOMRect* rect = result->item(i);
++    double x = rect->x();
++    double y = rect->y();
++    double width = rect->width();
++    double height = rect->height();
++    base::lc::NoiseRect(&x, &y, &width, &height);
++    rect->setX(x);
++    rect->setY(y);
++    rect->setWidth(width);
++    rect->setHeight(height);
++  }
++  return result;
+ }
+ 
+ HeapVector<Member<DOMQuad>> Element::getBoxQuads(
+@@ -3614,7 +3632,19 @@ DOMRect* Element::GetBoundingClientRectForBinding() {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return GetBoundingClientRect();
++  DOMRect* result = GetBoundingClientRect();
++  // Life Changer rect noise, JS binding only: internal callers of
++  // GetBoundingClientRect keep exact geometry.
++  double x = result->x();
++  double y = result->y();
++  double width = result->width();
++  double height = result->height();
++  base::lc::NoiseRect(&x, &y, &width, &height);
++  result->setX(x);
++  result->setY(y);
++  result->setWidth(width);
++  result->setHeight(height);
++  return result;
+ }
+ 
+ ContainerQueryList* Element::matchContainer(const String& query,
+diff --git a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/renderer/core/dom/range.cc
+index 4b6baab..9a46d0c 100644
+--- a/third_party/blink/renderer/core/dom/range.cc
++++ b/third_party/blink/renderer/core/dom/range.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/core/dom/range.h"
+ 
+ #include "base/check.h"
++#include "base/lc_persona.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/character_data.h"
+@@ -1668,14 +1669,40 @@ DOMRectList* Range::getClientRects() const {
+   Vector<gfx::QuadF> quads;
+   GetBorderAndTextQuads(quads);
+ 
+-  return MakeGarbageCollected<DOMRectList>(quads);
++  DOMRectList* result = MakeGarbageCollected<DOMRectList>(quads);
++  // Life Changer rect noise, same seed + geometry function as
++  // Element, so Range and Element measurements agree.
++  for (unsigned i = 0; i < result->length(); ++i) {
++    DOMRect* rect = result->item(i);
++    double x = rect->x();
++    double y = rect->y();
++    double width = rect->width();
++    double height = rect->height();
++    base::lc::NoiseRect(&x, &y, &width, &height);
++    rect->setX(x);
++    rect->setY(y);
++    rect->setWidth(width);
++    rect->setHeight(height);
++  }
++  return result;
+ }
+ 
+ DOMRect* Range::getBoundingClientRect() const {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return DOMRect::FromRectF(BoundingRect());
++  DOMRect* result = DOMRect::FromRectF(BoundingRect());
++  // Life Changer rect noise on the JS-facing value only.
++  double x = result->x();
++  double y = result->y();
++  double width = result->width();
++  double height = result->height();
++  base::lc::NoiseRect(&x, &y, &width, &height);
++  result->setX(x);
++  result->setY(y);
++  result->setWidth(width);
++  result->setHeight(height);
++  return result;
+ }
+ 
+ // TODO(editing-dev): We should make
+diff --git a/third_party/blink/renderer/core/geolocation/geolocation.cc b/third_party/blink/renderer/core/geolocation/geolocation.cc
+index 73e2732..8c1b842 100644
+--- a/third_party/blink/renderer/core/geolocation/geolocation.cc
++++ b/third_party/blink/renderer/core/geolocation/geolocation.cc
+@@ -28,9 +28,12 @@
+ #include "third_party/blink/renderer/core/geolocation/geolocation.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <optional>
+ 
++#include "base/lc_persona.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "services/device/public/mojom/geoposition.mojom-blink.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+@@ -124,6 +127,35 @@ bool ValidateGeoposition(const device::mojom::blink::Geoposition& position) {
+          position.accuracy >= 0. && !position.timestamp.is_null();
+ }
+ 
++// Life Changer: replaces a position the browser already decided to
++// deliver (permission granted, prompt untouched) with the persona
++// coordinates. Altitude/heading/speed become null, as with a network
++// fix. An approximate-only grant stays approximate: coordinates are
++// rounded to ~1 km and accuracy widened, so the persona never looks
++// more precise than the user allowed this site to be.
++void ApplyPersonaPosition(device::mojom::blink::Geoposition* position) {
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  double latitude = persona.latitude;
++  double longitude = persona.longitude;
++  double accuracy = base::lc::GeoAccuracyMeters();
++  if (!position->is_precise) {
++    latitude = std::round(latitude * 100.0) / 100.0;
++    longitude = std::round(longitude * 100.0) / 100.0;
++    accuracy = 1000.0 + static_cast<double>(
++                             base::lc::NoiseHash(0x67656f61ULL, 0, 0) % 1001);
++  }
++  position->latitude = latitude;
++  position->longitude = longitude;
++  position->altitude = -10000.;       // kBadAltitude -> null
++  position->accuracy = accuracy;
++  position->altitude_accuracy = -1.;  // -> null
++  position->heading = -1.;            // -> null
++  position->speed = -1.;              // -> null
++  if (position->timestamp.is_null()) {
++    position->timestamp = base::Time::Now();
++  }
++}
++
+ #if BUILDFLAG(IS_ANDROID)
+ // On Android, `enableHighAccuracy` previously always returned a precise
+ // location. With the `ApproximateGeolocationPermissionEnabled` feature, the
+@@ -751,9 +783,27 @@ void Geolocation::OnPositionUpdated(
+     if (!ValidateGeoposition(*result->get_position())) {
+       return;
+     }
++    if (base::lc::GeoOverrideEnabled()) {
++      ApplyPersonaPosition(result->get_position().get());
++    }
+     last_position_is_precise_ = result->get_position()->is_precise;
+     last_position_ = CreateGeoposition(*result->get_position());
+     PositionChanged();
++  } else if (base::lc::GeoOverrideEnabled() &&
++             result->get_error()->error_code !=
++                 device::mojom::blink::GeopositionErrorCode::
++                     kPermissionDenied) {
++    // Permission was granted but the host could not produce a fix
++    // (GPS off, no network location). The persona coordinates do not
++    // need host hardware, so answer with them instead of an error.
++    // A permission denial above is never converted: the site's
++    // permission state is respected exactly as stock.
++    auto position = device::mojom::blink::Geoposition::New();
++    position->timestamp = base::Time::Now();
++    ApplyPersonaPosition(position.get());
++    last_position_is_precise_ = position->is_precise;
++    last_position_ = CreateGeoposition(*position);
++    PositionChanged();
+   } else {
+     DCHECK(result->is_error());
+     const auto& geoposition_error = *result->get_error();
+diff --git a/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc b/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc
+index c2eb77a..f6559b2 100644
+--- a/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc
++++ b/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <cmath>
+ 
++#include "base/lc_persona.h"
+ #include "base/numerics/angle_conversions.h"
+ #include "services/device/public/cpp/generic_sensor/sensor_reading.h"
+ #include "services/device/public/mojom/sensor.mojom-blink.h"
+@@ -135,9 +136,13 @@ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
+     if (accelerometer_reading.timestamp() == 0.0)
+       return nullptr;
+ 
++    // Life Changer: quantize acceleration to 0.01 m/s^2 and rotation
++    // to 0.1 deg/s below. Gravity still reads ~9.8 and motion stays
++    // functional, without the host sensor's unique noise pattern.
+     acceleration_including_gravity = DeviceMotionEventAcceleration::Create(
+-        accelerometer_reading.accel.x, accelerometer_reading.accel.y,
+-        accelerometer_reading.accel.z);
++        base::lc::QuantizeSensor(accelerometer_reading.accel.x, 0.01),
++        base::lc::QuantizeSensor(accelerometer_reading.accel.y, 0.01),
++        base::lc::QuantizeSensor(accelerometer_reading.accel.z, 0.01));
+   } else {
+     acceleration_including_gravity =
+         DeviceMotionEventAcceleration::Create(NAN, NAN, NAN);
+@@ -150,9 +155,12 @@ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
+       return nullptr;
+ 
+     acceleration = DeviceMotionEventAcceleration::Create(
+-        linear_acceleration_sensor_reading.accel.x,
+-        linear_acceleration_sensor_reading.accel.y,
+-        linear_acceleration_sensor_reading.accel.z);
++        base::lc::QuantizeSensor(linear_acceleration_sensor_reading.accel.x,
++                                 0.01),
++        base::lc::QuantizeSensor(linear_acceleration_sensor_reading.accel.y,
++                                 0.01),
++        base::lc::QuantizeSensor(linear_acceleration_sensor_reading.accel.z,
++                                 0.01));
+   } else {
+     acceleration = DeviceMotionEventAcceleration::Create(NAN, NAN, NAN);
+   }
+@@ -163,9 +171,12 @@ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
+       return nullptr;
+ 
+     rotation_rate = DeviceMotionEventRotationRate::Create(
+-        base::RadToDeg(gyroscope_reading.gyro.x.value()),
+-        base::RadToDeg(gyroscope_reading.gyro.y.value()),
+-        base::RadToDeg(gyroscope_reading.gyro.z.value()));
++        base::lc::QuantizeSensor(
++            base::RadToDeg(gyroscope_reading.gyro.x.value()), 0.1),
++        base::lc::QuantizeSensor(
++            base::RadToDeg(gyroscope_reading.gyro.y.value()), 0.1),
++        base::lc::QuantizeSensor(
++            base::RadToDeg(gyroscope_reading.gyro.z.value()), 0.1));
+   } else {
+     rotation_rate = DeviceMotionEventRotationRate::Create(NAN, NAN, NAN);
+   }
+diff --git a/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc b/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc
+index f963cd1..fea0efb 100644
+--- a/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc
++++ b/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <cmath>
+ 
++#include "base/lc_persona.h"
+ #include "services/device/public/cpp/generic_sensor/sensor_reading.h"
+ #include "services/device/public/mojom/sensor.mojom-blink.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+@@ -196,14 +197,19 @@ DeviceOrientationData* DeviceOrientationEventPump::GetDataFromSharedMemory() {
+     if (reading.timestamp() == 0.0)
+       return nullptr;
+ 
++    // Life Changer: quantize to 0.1 degrees (the pump's own change
++    // threshold). Gross orientation stays real and smooth for tilt
++    // UIs, but the host sensor's unique micro-jitter pattern, a
++    // known fingerprinting signal, is removed. Permission and
++    // permissions-policy handling above this point are untouched.
+     if (!std::isnan(reading.orientation_euler.z.value()))
+-      alpha = reading.orientation_euler.z;
++      alpha = base::lc::QuantizeSensor(reading.orientation_euler.z, 0.1);
+ 
+     if (!std::isnan(reading.orientation_euler.x.value()))
+-      beta = reading.orientation_euler.x;
++      beta = base::lc::QuantizeSensor(reading.orientation_euler.x, 0.1);
+ 
+     if (!std::isnan(reading.orientation_euler.y.value()))
+-      gamma = reading.orientation_euler.y;
++      gamma = base::lc::QuantizeSensor(reading.orientation_euler.y, 0.1);
+   }
+ 
+   return DeviceOrientationData::Create(alpha, beta, gamma, absolute);
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index 55281de..cac335b 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -5,9 +5,11 @@
+ #include "third_party/blink/renderer/modules/mediastream/media_devices.h"
+ 
+ #include <algorithm>
++#include <string>
+ #include <utility>
+ 
+ #include "base/feature_list.h"
++#include "base/lc_persona.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+ #include "base/strings/strcat.h"
+@@ -156,6 +158,34 @@ void LogDevicesEnumerated(
+       StringView(video_caps_builder).Utf8().c_str()));
+ }
+ 
++// Life Changer media persona. Enumeration is normalised to the set a
++// phone reports (one microphone, front+back camera, one speaker) and
++// ids/labels are replaced with seed-stable generic ones. Empty ids
++// and labels (pre-permission stock behaviour) stay empty, capability
++// values stay the host's real ones (the preset matches the host
++// hardware cluster, so they are coherent), and every fake id is
++// registered so getUserMedia constraints naming it resolve back to
++// the real device instead of failing.
++const char* LcMediaKind(mojom::blink::MediaDeviceType type) {
++  switch (type) {
++    case mojom::blink::MediaDeviceType::kMediaAudioInput:
++      return "audioinput";
++    case mojom::blink::MediaDeviceType::kMediaVideoInput:
++      return "videoinput";
++    case mojom::blink::MediaDeviceType::kMediaAudioOutput:
++      return "audiooutput";
++    case mojom::blink::MediaDeviceType::kNumMediaDeviceTypes:
++      return "";
++  }
++  return "";
++}
++
++std::string LcFakeAndRegister(const char* kind, const std::string& real_id) {
++  std::string fake_id = base::lc::FakeMediaId(kind, real_id);
++  base::lc::RegisterMediaId(fake_id, real_id);
++  return fake_id;
++}
++
+ template <typename IDLResolvedType>
+ class PromiseResolverCallbacks final : public UserMediaRequest::Callbacks {
+  public:
+@@ -854,9 +884,15 @@ ScriptPromise<MediaDeviceInfo> MediaDevices::selectAudioOutput(
+     return resolver->Promise();
+   }
+ 
++  String requested_device_id =
++      options->hasDeviceId() ? options->deviceId() : String();
++  if (base::lc::GetPersona().valid && !requested_device_id.empty()) {
++    requested_device_id = String::FromUtf8(
++        base::lc::ResolveMediaId(requested_device_id.Utf8()));
++  }
+   GetDispatcherHost(window->GetFrame())
+       .SelectAudioOutput(
+-          options->hasDeviceId() ? options->deviceId() : String(),
++          requested_device_id,
+           BindOnce(&MediaDevices::OnSelectAudioOutputResult,
+                    WrapPersistent(this), WrapPersistent(resolver)));
+ 
+@@ -868,10 +904,19 @@ void MediaDevices::OnSelectAudioOutputResult(
+                                      MediaDeviceInfo>* resolver,
+     mojom::blink::SelectAudioOutputResultPtr result) {
+   if (result->status == mojom::blink::AudioOutputStatus::kSuccess) {
++    std::string device_id = result->device_info.device_id;
++    std::string group_id = result->device_info.group_id;
++    std::string label = result->device_info.label;
++    if (base::lc::GetPersona().valid) {
++      device_id = LcFakeAndRegister("audiooutput", device_id);
++      group_id = LcFakeAndRegister("group", group_id);
++      if (!label.empty()) {
++        label = "Speaker";
++      }
++    }
+     MediaDeviceInfo* media_device_info = MakeGarbageCollected<MediaDeviceInfo>(
+-        String::FromUtf8(result->device_info.device_id),
+-        String::FromUtf8(result->device_info.label),
+-        String::FromUtf8(result->device_info.group_id),
++        String::FromUtf8(device_id), String::FromUtf8(label),
++        String::FromUtf8(group_id),
+         mojom::MediaDeviceType::kMediaAudioOutput);
+     resolver->Resolve(media_device_info, AudioOutputSelectionResult::kSuccess);
+     return;
+@@ -1456,41 +1501,142 @@ void MediaDevices::DevicesEnumerated(
+               audio_input_capabilities.size());
+   }
+ 
++  // Life Changer: work on a filtered copy so the capability arrays
++  // stay index-aligned with the devices actually exposed. Devices
++  // are never invented: a type the host does not report stays absent.
++  Vector<Vector<WebMediaDeviceInfo>> devices = enumeration;
++  const bool lc_persona = base::lc::GetPersona().valid;
++  if (lc_persona) {
++    for (wtf_size_t i = 0; i < devices.size(); ++i) {
++      const auto device_type = static_cast<mojom::blink::MediaDeviceType>(i);
++      Vector<wtf_size_t> keep;
++      if (device_type == mojom::blink::MediaDeviceType::kMediaVideoInput) {
++        // Prefer one front and one back camera, in host order.
++        wtf_size_t first_user = devices[i].size();
++        wtf_size_t first_environment = devices[i].size();
++        for (wtf_size_t j = 0; j < devices[i].size(); ++j) {
++          if (devices[i][j].video_facing ==
++                  mojom::blink::FacingMode::kUser &&
++              first_user == devices[i].size()) {
++            first_user = j;
++          }
++          if (devices[i][j].video_facing ==
++                  mojom::blink::FacingMode::kEnvironment &&
++              first_environment == devices[i].size()) {
++            first_environment = j;
++          }
++        }
++        if (first_user < devices[i].size() &&
++            first_environment < devices[i].size()) {
++          keep.push_back(std::min(first_user, first_environment));
++          keep.push_back(std::max(first_user, first_environment));
++        } else {
++          for (wtf_size_t j = 0; j < devices[i].size() && keep.size() < 2u;
++               ++j) {
++            keep.push_back(j);
++          }
++        }
++      } else if (!devices[i].empty()) {
++        keep.push_back(0);
++      }
++      Vector<WebMediaDeviceInfo> filtered;
++      for (wtf_size_t j : keep) {
++        filtered.push_back(devices[i][j]);
++      }
++      if (device_type == mojom::blink::MediaDeviceType::kMediaVideoInput &&
++          !video_input_capabilities.empty()) {
++        Vector<mojom::blink::VideoInputDeviceCapabilitiesPtr> filtered_caps;
++        for (wtf_size_t j : keep) {
++          filtered_caps.push_back(std::move(video_input_capabilities[j]));
++        }
++        video_input_capabilities = std::move(filtered_caps);
++      }
++      if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput &&
++          !audio_input_capabilities.empty()) {
++        Vector<mojom::blink::AudioInputDeviceCapabilitiesPtr> filtered_caps;
++        for (wtf_size_t j : keep) {
++          filtered_caps.push_back(std::move(audio_input_capabilities[j]));
++        }
++        audio_input_capabilities = std::move(filtered_caps);
++      }
++      devices[i] = filtered;
++    }
++  }
++
+   MediaDeviceInfoVector media_devices;
+   bool result_contains_nonempty_input_device_ids = false;
++  int lc_front_cameras = 0;
++  int lc_back_cameras = 0;
++  int lc_other_cameras = 0;
+   for (wtf_size_t i = 0;
+        i < static_cast<wtf_size_t>(
+                mojom::blink::MediaDeviceType::kNumMediaDeviceTypes);
+        ++i) {
+-    for (wtf_size_t j = 0; j < enumeration[i].size(); ++j) {
++    for (wtf_size_t j = 0; j < devices[i].size(); ++j) {
+       mojom::blink::MediaDeviceType device_type =
+           static_cast<mojom::blink::MediaDeviceType>(i);
+-      WebMediaDeviceInfo device_info = enumeration[i][j];
++      WebMediaDeviceInfo device_info = devices[i][j];
+       String device_label = String::FromUtf8(device_info.label);
++      std::string device_id = device_info.device_id;
++      std::string group_id = device_info.group_id;
++      if (lc_persona) {
++        device_id = LcFakeAndRegister(LcMediaKind(device_type), device_id);
++        group_id = LcFakeAndRegister("group", group_id);
++        // Labels only exist after permission in stock Chrome; an
++        // empty label stays empty so nothing is revealed early.
++        if (!device_label.empty()) {
++          if (device_type ==
++              mojom::blink::MediaDeviceType::kMediaAudioInput) {
++            device_label = String::FromLiteral<"Microphone">();
++          } else if (device_type ==
++                     mojom::blink::MediaDeviceType::kMediaAudioOutput) {
++            device_label = String::FromLiteral<"Speaker">();
++          } else if (device_info.video_facing ==
++                     mojom::blink::FacingMode::kUser) {
++            device_label = String::FromUtf8(
++                "Camera " + std::to_string(1 + lc_front_cameras++) +
++                ", facing front");
++          } else if (device_info.video_facing ==
++                     mojom::blink::FacingMode::kEnvironment) {
++            device_label = String::FromUtf8(
++                "Camera " + std::to_string(lc_back_cameras++) +
++                ", facing back");
++          } else {
++            device_label = String::FromUtf8(
++                "Camera " + std::to_string(lc_other_cameras++));
++          }
++        }
++      }
+       if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput ||
+           device_type == mojom::blink::MediaDeviceType::kMediaVideoInput) {
+-        if (!device_info.device_id.empty()) {
++        if (!device_id.empty()) {
+           result_contains_nonempty_input_device_ids = true;
+         }
+         InputDeviceInfo* input_device_info =
+             MakeGarbageCollected<InputDeviceInfo>(
+-                String::FromUtf8(device_info.device_id), device_label,
+-                String::FromUtf8(device_info.group_id), device_type);
++                String::FromUtf8(device_id), device_label,
++                String::FromUtf8(group_id), device_type);
+         if (device_type == mojom::blink::MediaDeviceType::kMediaVideoInput &&
+             !video_input_capabilities.empty()) {
++          // Keep the capability record's ids in sync with the exposed
++          // ids (SetVideoInputCapabilities DCHECKs they match).
++          video_input_capabilities[j]->device_id = device_id;
++          video_input_capabilities[j]->group_id = group_id;
+           input_device_info->SetVideoInputCapabilities(
+               std::move(video_input_capabilities[j]));
+         }
+         if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput &&
+             !audio_input_capabilities.empty()) {
++          audio_input_capabilities[j]->device_id = device_id;
++          audio_input_capabilities[j]->group_id = group_id;
+           input_device_info->SetAudioInputCapabilities(
+               std::move(audio_input_capabilities[j]));
+         }
+         media_devices.push_back(input_device_info);
+       } else {
+         media_devices.push_back(MakeGarbageCollected<MediaDeviceInfo>(
+-            String::FromUtf8(device_info.device_id), device_label,
+-            String::FromUtf8(device_info.group_id), device_type));
++            String::FromUtf8(device_id), device_label,
++            String::FromUtf8(group_id), device_type));
+       }
+     }
+   }
+diff --git a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+index f7f0ea6..53b4f49 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+@@ -29,6 +29,7 @@
+ 
+ #include "base/check_op.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/lc_persona.h"
+ #include "build/build_config.h"
+ #include "media/base/media_switches.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -82,6 +83,58 @@ namespace blink {
+ 
+ namespace {
+ 
++// Life Changer: a live track must report the same fake device/group
++// ids and generic label enumerateDevices handed out, never the real
++// host ones. FakeMediaId is deterministic, so this matches the
++// enumeration even when getUserMedia ran before enumerateDevices.
++String LcFakeTrackId(const char* kind, const String& real_id, bool apply) {
++  if (!apply || real_id.IsNull()) {
++    return real_id;
++  }
++  return String::FromUtf8(base::lc::FakeMediaId(kind, real_id.Utf8()));
++}
++
++const char* LcTrackKind(MediaStreamSource::StreamType type) {
++  return type == MediaStreamSource::kTypeAudio ? "audioinput"
++                                               : "videoinput";
++}
++
++void LcResolveStringConstraint(StringConstraint* constraint) {
++  if (constraint->HasExact()) {
++    Vector<String> mapped;
++    for (const String& id : constraint->Exact()) {
++      mapped.push_back(
++          String::FromUtf8(base::lc::ResolveMediaId(id.Utf8())));
++    }
++    constraint->SetExact(mapped);
++  }
++  if (constraint->HasIdeal()) {
++    Vector<String> mapped;
++    for (const String& id : constraint->Ideal()) {
++      mapped.push_back(
++          String::FromUtf8(base::lc::ResolveMediaId(id.Utf8())));
++    }
++    constraint->SetIdeal(mapped);
++  }
++}
++
++MediaConstraints LcResolveConstraints(const MediaConstraints& constraints) {
++  if (constraints.IsNull() || !base::lc::GetPersona().valid) {
++    return constraints;
++  }
++  MediaTrackConstraintSetPlatform basic = constraints.Basic();
++  LcResolveStringConstraint(&basic.device_id);
++  LcResolveStringConstraint(&basic.group_id);
++  Vector<MediaTrackConstraintSetPlatform> advanced = constraints.Advanced();
++  for (MediaTrackConstraintSetPlatform& set : advanced) {
++    LcResolveStringConstraint(&set.device_id);
++    LcResolveStringConstraint(&set.group_id);
++  }
++  MediaConstraints mapped;
++  mapped.Initialize(basic, advanced);
++  return mapped;
++}
++
+ // The set of constrainable properties for image capture is available at
+ // https://w3c.github.io/mediacapture-image/#constrainable-properties
+ // TODO(guidou): Integrate image-capture constraints processing with the
+@@ -334,7 +387,32 @@ String MediaStreamTrackImpl::id() const {
+ }
+ 
+ String MediaStreamTrackImpl::label() const {
+-  return component_->GetSourceName();
++  String label = component_->GetSourceName();
++  // Only local device-capture tracks get the persona label; remote
++  // WebRTC and display-capture tracks keep their stock label.
++  const auto lc_device = device();
++  const bool lc_persona_track =
++      base::lc::GetPersona().valid && lc_device.has_value() &&
++      (lc_device->type ==
++           mojom::blink::MediaStreamType::DEVICE_AUDIO_CAPTURE ||
++       lc_device->type ==
++           mojom::blink::MediaStreamType::DEVICE_VIDEO_CAPTURE);
++  if (!lc_persona_track || label.empty()) {
++    return label;
++  }
++  if (component_->GetSourceType() == MediaStreamSource::kTypeAudio) {
++    return String::FromLiteral<"Microphone">();
++  }
++  const std::string real_label = label.Utf8();
++  if (real_label.find("front") != std::string::npos ||
++      real_label.find("Front") != std::string::npos) {
++    return String::FromLiteral<"Camera 1, facing front">();
++  }
++  if (real_label.find("back") != std::string::npos ||
++      real_label.find("Back") != std::string::npos) {
++    return String::FromLiteral<"Camera 0, facing back">();
++  }
++  return String::FromLiteral<"Camera">();
+ }
+ 
+ bool MediaStreamTrackImpl::enabled() const {
+@@ -478,9 +556,19 @@ MediaTrackCapabilities* MediaStreamTrackImpl::getCapabilities() const {
+   }
+   auto platform_capabilities = component_->Source()->GetCapabilities();
+ 
+-  capabilities->setDeviceId(platform_capabilities.device_id);
++  const auto lc_device = device();
++  const bool lc_persona_track =
++      base::lc::GetPersona().valid && lc_device.has_value() &&
++      (lc_device->type ==
++           mojom::blink::MediaStreamType::DEVICE_AUDIO_CAPTURE ||
++       lc_device->type ==
++           mojom::blink::MediaStreamType::DEVICE_VIDEO_CAPTURE);
++  capabilities->setDeviceId(LcFakeTrackId(
++      LcTrackKind(component_->GetSourceType()),
++      platform_capabilities.device_id, lc_persona_track));
+   if (!platform_capabilities.group_id.IsNull()) {
+-    capabilities->setGroupId(platform_capabilities.group_id);
++    capabilities->setGroupId(LcFakeTrackId(
++        "group", platform_capabilities.group_id, lc_persona_track));
+   }
+ 
+   if (component_->GetSourceType() == MediaStreamSource::kTypeAudio) {
+@@ -627,9 +715,19 @@ MediaTrackSettings* MediaStreamTrackImpl::getSettings() const {
+   if (platform_settings.HasAspectRatio()) {
+     settings->setAspectRatio(platform_settings.aspect_ratio);
+   }
+-  settings->setDeviceId(platform_settings.device_id);
++  const auto lc_device = device();
++  const bool lc_persona_track =
++      base::lc::GetPersona().valid && lc_device.has_value() &&
++      (lc_device->type ==
++           mojom::blink::MediaStreamType::DEVICE_AUDIO_CAPTURE ||
++       lc_device->type ==
++           mojom::blink::MediaStreamType::DEVICE_VIDEO_CAPTURE);
++  settings->setDeviceId(LcFakeTrackId(
++      LcTrackKind(component_->GetSourceType()), platform_settings.device_id,
++      lc_persona_track));
+   if (!platform_settings.group_id.IsNull()) {
+-    settings->setGroupId(platform_settings.group_id);
++    settings->setGroupId(LcFakeTrackId("group", platform_settings.group_id,
++                                       lc_persona_track));
+   }
+   if (platform_settings.HasFacingMode()) {
+     switch (platform_settings.facing_mode) {
+@@ -913,9 +1011,11 @@ void MediaStreamTrackImpl::applyConstraints(
+     return;
+   }
+ 
+-  user_media_client->ApplyConstraints(
+-      MakeGarbageCollected<ApplyConstraintsRequest>(this, web_constraints,
+-                                                    resolver));
++  // Translate fake device/group ids back to the real device, as in
++  // getUserMedia, so switching camera by enumerated id works.
++  user_media_client->ApplyConstraints(MakeGarbageCollected<
++                                      ApplyConstraintsRequest>(
++      this, LcResolveConstraints(web_constraints), resolver));
+   return;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_request.cc b/third_party/blink/renderer/modules/mediastream/user_media_request.cc
+index c55d2c4..dde5786 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_request.cc
++++ b/third_party/blink/renderer/modules/mediastream/user_media_request.cc
+@@ -33,6 +33,7 @@
+ 
+ #include <type_traits>
+ 
++#include "base/lc_persona.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/stringprintf.h"
+ #include "media/base/media_switches.h"
+@@ -358,6 +359,58 @@ void RecordBooleanConstraintUma(std::optional<bool> boolean,
+   base::UmaHistogramEnumeration(histogram_name, value);
+ }
+ 
++// Life Changer: enumerateDevices hands out seed-stable fake device
++// and group ids. Constraints naming a fake id are translated back to
++// the real device before the request reaches the browser, so
++// getUserMedia({video: {deviceId: {exact: <enumerated id>}}}) keeps
++// working exactly as stock. Unknown ids pass through unchanged and
++// fail (or succeed) exactly as they would without the persona.
++String LcResolveId(const String& id) {
++  return String::FromUtf8(base::lc::ResolveMediaId(id.Utf8()));
++}
++
++String LcFakeId(const char* kind, const String& id) {
++  return String::FromUtf8(base::lc::FakeMediaId(kind, id.Utf8()));
++}
++
++void LcMapStringConstraint(StringConstraint* constraint,
++                           const char* kind,
++                           bool to_real) {
++  if (constraint->HasExact()) {
++    Vector<String> mapped;
++    for (const String& id : constraint->Exact()) {
++      mapped.push_back(to_real ? LcResolveId(id) : LcFakeId(kind, id));
++    }
++    constraint->SetExact(mapped);
++  }
++  if (constraint->HasIdeal()) {
++    Vector<String> mapped;
++    for (const String& id : constraint->Ideal()) {
++      mapped.push_back(to_real ? LcResolveId(id) : LcFakeId(kind, id));
++    }
++    constraint->SetIdeal(mapped);
++  }
++}
++
++MediaConstraints LcMapConstraints(const MediaConstraints& constraints,
++                                  const char* kind,
++                                  bool to_real) {
++  if (constraints.IsNull() || !base::lc::GetPersona().valid) {
++    return constraints;
++  }
++  MediaTrackConstraintSetPlatform basic = constraints.Basic();
++  LcMapStringConstraint(&basic.device_id, kind, to_real);
++  LcMapStringConstraint(&basic.group_id, "group", to_real);
++  Vector<MediaTrackConstraintSetPlatform> advanced = constraints.Advanced();
++  for (MediaTrackConstraintSetPlatform& set : advanced) {
++    LcMapStringConstraint(&set.device_id, kind, to_real);
++    LcMapStringConstraint(&set.group_id, "group", to_real);
++  }
++  MediaConstraints mapped;
++  mapped.Initialize(basic, advanced);
++  return mapped;
++}
++
+ MediaConstraints ParseOptions(
+     ExecutionContext* execution_context,
+     const V8UnionBooleanOrMediaTrackConstraints* options,
+@@ -405,6 +458,11 @@ UserMediaRequest* UserMediaRequest::Create(
+     return nullptr;
+   }
+ 
++  if (media_type == UserMediaRequestType::kUserMedia) {
++    audio = LcMapConstraints(audio, "audioinput", /*to_real=*/true);
++    video = LcMapConstraints(video, "videoinput", /*to_real=*/true);
++  }
++
+   std::string display_surface_constraint;
+   std::optional<bool> suppress_local_audio_playback;
+   std::optional<bool> restrict_own_audio;
+@@ -881,13 +939,20 @@ void UserMediaRequest::OnMediaStreamsInitialized(MediaStreamVector streams) {
+   DCHECK(!is_resolved_);
+ 
+   for (const Member<MediaStream>& stream : streams) {
++    // Tracks remember the request constraints for getConstraints();
++    // hand them the fake-id form web content originally used, never
++    // the translated real ids.
+     MediaStreamTrackVector audio_tracks = stream->getAudioTracks();
+-    for (const auto& audio_track : audio_tracks)
+-      audio_track->SetInitialConstraints(audio_);
++    for (const auto& audio_track : audio_tracks) {
++      audio_track->SetInitialConstraints(
++          LcMapConstraints(audio_, "audioinput", /*to_real=*/false));
++    }
+ 
+     MediaStreamTrackVector video_tracks = stream->getVideoTracks();
+-    for (const auto& video_track : video_tracks)
+-      video_track->SetInitialConstraints(video_);
++    for (const auto& video_track : video_tracks) {
++      video_track->SetInitialConstraints(
++          LcMapConstraints(video_, "videoinput", /*to_real=*/false));
++    }
+ 
+     if (auto* window = GetWindow()) {
+       if (media_type_ == UserMediaRequestType::kUserMedia) {
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index e1a2649..17d4241 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -9,6 +9,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/containers/heap_array.h"
+ #include "base/feature_list.h"
++#include "base/lc_persona.h"
+ #include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "gpu/command_buffer/client/gles2_interface.h"
+@@ -4847,6 +4848,97 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+                                                      GLenum pname) {
+   if (isContextLost())
+     return ScriptValue::CreateNull(script_state->GetIsolate());
++  // Life Changer: WebGL2 capability limits of the preset GPU
++  // family, clamped to the host limit as in the WebGL1 path
++  // (min for sizes/counts). Two exceptions: the uniform buffer
++  // offset alignment is clamped with max, because reporting a
++  // smaller alignment than the host requires would make sites lay
++  // out uniform buffers at offsets the real GPU rejects; and
++  // MIN_PROGRAM_TEXEL_OFFSET is clamped with max so the reported
++  // negative offset never exceeds host capability. WebGL1
++  // parameters fall through to the base class below.
++  base::lc::WebglCaps lc_caps;
++  if (base::lc::GetWebglCaps(&lc_caps)) {
++    auto lc_int = [&](int preset) {
++      GLint host = 0;
++      ContextGL()->GetIntegerv(pname, &host);
++      return WebGLAny(script_state,
++                      host > 0 && host < preset ? host : preset);
++    };
++    switch (pname) {
++      case GL_MAX_3D_TEXTURE_SIZE:
++        return lc_int(lc_caps.max_3d_texture_size);
++      case GL_MAX_ARRAY_TEXTURE_LAYERS:
++        return lc_int(lc_caps.max_array_texture_layers);
++      case GL_MAX_DRAW_BUFFERS:
++        return lc_int(lc_caps.max_draw_buffers);
++      case GL_MAX_COLOR_ATTACHMENTS:
++        return lc_int(lc_caps.max_color_attachments);
++      case GL_MAX_SAMPLES:
++        return lc_int(lc_caps.max_samples);
++      case GL_MAX_VERTEX_OUTPUT_COMPONENTS:
++        return lc_int(lc_caps.max_vertex_output_components);
++      case GL_MAX_FRAGMENT_INPUT_COMPONENTS:
++        return lc_int(lc_caps.max_fragment_input_components);
++      case GL_MAX_VARYING_COMPONENTS:
++        return lc_int(lc_caps.max_varying_components);
++      case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
++        return lc_int(lc_caps.max_vertex_uniform_components);
++      case GL_MAX_FRAGMENT_UNIFORM_COMPONENTS:
++        return lc_int(lc_caps.max_fragment_uniform_components);
++      case GL_MAX_VERTEX_UNIFORM_BLOCKS:
++        return lc_int(lc_caps.max_vertex_uniform_blocks);
++      case GL_MAX_FRAGMENT_UNIFORM_BLOCKS:
++        return lc_int(lc_caps.max_fragment_uniform_blocks);
++      case GL_MAX_COMBINED_UNIFORM_BLOCKS:
++        return lc_int(lc_caps.max_combined_uniform_blocks);
++      case GL_MAX_UNIFORM_BUFFER_BINDINGS:
++        return lc_int(lc_caps.max_uniform_buffer_bindings);
++      case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS:
++        return lc_int(lc_caps.max_transform_feedback_separate_attribs);
++      case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS:
++        return lc_int(lc_caps.max_transform_feedback_separate_components);
++      case GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS:
++        return lc_int(lc_caps.max_transform_feedback_interleaved_components);
++      case GL_MAX_PROGRAM_TEXEL_OFFSET:
++        return lc_int(lc_caps.max_program_texel_offset);
++      case GL_MIN_PROGRAM_TEXEL_OFFSET: {
++        GLint host = 0;
++        ContextGL()->GetIntegerv(pname, &host);
++        return WebGLAny(script_state,
++                        host < lc_caps.min_program_texel_offset
++                            ? lc_caps.min_program_texel_offset
++                            : host);
++      }
++      case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: {
++        GLint host = 0;
++        ContextGL()->GetIntegerv(pname, &host);
++        return WebGLAny(script_state,
++                        host > lc_caps.uniform_buffer_offset_alignment
++                            ? host
++                            : lc_caps.uniform_buffer_offset_alignment);
++      }
++      case GL_MAX_UNIFORM_BLOCK_SIZE: {
++        GLint64 host = 0;
++        ContextGL()->GetInteger64v(pname, &host);
++        return WebGLAny(
++            script_state,
++            host > 0 && host < lc_caps.max_uniform_block_size
++                ? host
++                : static_cast<GLint64>(lc_caps.max_uniform_block_size));
++      }
++      case GL_MAX_TEXTURE_LOD_BIAS: {
++        GLfloat host = 0;
++        ContextGL()->GetFloatv(pname, &host);
++        return WebGLAny(script_state,
++                        host > 0 && host < lc_caps.max_texture_lod_bias
++                            ? host
++                            : lc_caps.max_texture_lod_bias);
++      }
++      default:
++        break;
++    }
++  }
+   switch (pname) {
+     case GL_SHADING_LANGUAGE_VERSION: {
+       return WebGLAny(
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 108f47a..8fb7dfc 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -281,6 +281,107 @@ WebGLANGLEImplementation ToWebGLANGLEImplementation(
+   NOTREACHED();
+ }
+ 
++// Life Changer readPixels noise: deterministic per seed and absolute
++// framebuffer coordinate, +-1 on colour channels, applied to the
++// destination ArrayBufferView after the GL read. The framebuffer
++// itself is never mutated, so rendering and later reads of other
++// regions are unaffected, and repeated reads of the same region
++// return identical values. Only UNSIGNED_BYTE colour formats are
++// perturbed (the fingerprinting-relevant path, same rule as canvas
++// noise including skipping fully transparent RGBA pixels); integer,
++// float and packed-short reads keep stock values. Pack parameters
++// (alignment, row length, skip pixels/rows) are honoured and every
++// write is bounds-checked against the destination size.
++void LcNoiseReadPixels(uint8_t* data,
++                       size_t buffer_size,
++                       GLint x,
++                       GLint y,
++                       GLsizei width,
++                       GLsizei height,
++                       GLenum format,
++                       GLenum type,
++                       GLint alignment,
++                       GLint row_length,
++                       GLint skip_pixels,
++                       GLint skip_rows) {
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (!persona.valid || !persona.canvas_noise || !data || width <= 0 ||
++      height <= 0 || type != GL_UNSIGNED_BYTE ||
++      (alignment != 1 && alignment != 2 && alignment != 4 &&
++       alignment != 8) ||
++      skip_pixels < 0 || skip_rows < 0) {
++    return;
++  }
++  int channels = 0;
++  int alpha_channel = -1;
++  switch (format) {
++    case GL_RGBA:
++      channels = 4;
++      alpha_channel = 3;
++      break;
++    case GL_RGB:
++      channels = 3;
++      break;
++    case GL_RG:
++      channels = 2;
++      break;
++    case GL_LUMINANCE_ALPHA:
++      channels = 2;
++      alpha_channel = 1;
++      break;
++    case GL_RED:
++    case GL_ALPHA:
++    case GL_LUMINANCE:
++      channels = 1;
++      break;
++    default:
++      return;
++  }
++  size_t row_pixels =
++      row_length > 0 ? static_cast<size_t>(row_length)
++                     : static_cast<size_t>(width);
++  if (row_pixels < static_cast<size_t>(width)) {
++    return;
++  }
++  size_t stride = row_pixels * static_cast<size_t>(channels);
++  size_t align = static_cast<size_t>(alignment);
++  stride = (stride + align - 1) / align * align;
++  size_t row_bytes = static_cast<size_t>(width) * channels;
++  for (GLsizei row = 0; row < height; ++row) {
++    size_t offset = (static_cast<size_t>(skip_rows) + row) * stride +
++                    static_cast<size_t>(skip_pixels) * channels;
++    if (offset > buffer_size || row_bytes > buffer_size - offset) {
++      return;
++    }
++    uint8_t* pixels = data + offset;
++    for (GLsizei col = 0; col < width; ++col) {
++      uint8_t* pixel = pixels + static_cast<size_t>(col) * channels;
++      if (alpha_channel >= 0 && pixel[alpha_channel] == 0) {
++        continue;
++      }
++      if (format == GL_ALPHA && pixel[0] == 0) {
++        continue;
++      }
++      uint64_t hash = base::lc::NoiseHash(0x12ead5ull, x + col, y + row);
++      for (int channel = 0; channel < channels; ++channel) {
++        if (channel == alpha_channel) {
++          continue;
++        }
++        int delta =
++            static_cast<int>((hash >> (channel * 8)) & 1) ? 1 : -1;
++        int value = static_cast<int>(pixel[channel]) + delta;
++        if (value < 0) {
++          value = 0;
++        }
++        if (value > 255) {
++          value = 255;
++        }
++        pixel[channel] = static_cast<uint8_t>(value);
++      }
++    }
++  }
++}
++
+ bool CopyVideoFrameTexturesToGLTextureViaIntermediateSI(
+     viz::RasterContextProvider* raster_context_provider,
+     gpu::gles2::GLES2Interface* destination_gl,
+@@ -3989,6 +4090,12 @@ bool WebGLRenderingContextBase::ExtensionTracker::MatchesName(
+ 
+ bool WebGLRenderingContextBase::ExtensionSupportedAndAllowed(
+     const ExtensionTracker* tracker) {
++  // Life Changer: extensions that do not occur on the preset GPU
++  // family on Android are hidden from both getSupportedExtensions
++  // and getExtension, so the two can never disagree.
++  if (base::lc::WebglExtensionHidden(tracker->ExtensionName())) {
++    return false;
++  }
+   if (tracker->Draft() &&
+       !RuntimeEnabledFeatures::WebGLDraftExtensionsEnabled())
+     return false;
+@@ -4147,6 +4254,104 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+                                                     GLenum pname) {
+   if (isContextLost())
+     return ScriptValue::CreateNull(script_state->GetIsolate());
++  // Life Changer: capability limits of the preset GPU family.
++  // Every value is clamped to the host limit (min), so a site that
++  // sizes textures/buffers from the reported value can never exceed
++  // what the real GPU supports; when the preset cluster matches the
++  // host, the preset value is reported as-is. State parameters
++  // (bindings, enables, viewport, ...) stay stock below.
++  base::lc::WebglCaps lc_caps;
++  if (base::lc::GetWebglCaps(&lc_caps)) {
++    auto lc_int = [&](int preset) {
++      GLint host = 0;
++      ContextGL()->GetIntegerv(pname, &host);
++      return WebGLAny(script_state,
++                      host > 0 && host < preset ? host : preset);
++    };
++    switch (pname) {
++      case GL_MAX_TEXTURE_SIZE:
++        return lc_int(lc_caps.max_texture_size);
++      case GL_MAX_CUBE_MAP_TEXTURE_SIZE:
++        return lc_int(lc_caps.max_cube_map_texture_size);
++      case GL_MAX_RENDERBUFFER_SIZE:
++        return lc_int(lc_caps.max_renderbuffer_size);
++      case GL_MAX_VERTEX_ATTRIBS:
++        return lc_int(lc_caps.max_vertex_attribs);
++      case GL_MAX_VARYING_VECTORS:
++        return lc_int(lc_caps.max_varying_vectors);
++      case GL_MAX_VERTEX_UNIFORM_VECTORS:
++        return lc_int(lc_caps.max_vertex_uniform_vectors);
++      case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
++        return lc_int(lc_caps.max_fragment_uniform_vectors);
++      case GL_MAX_TEXTURE_IMAGE_UNITS:
++        return lc_int(lc_caps.max_texture_image_units);
++      case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
++        return lc_int(lc_caps.max_vertex_texture_image_units);
++      case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS:
++        return lc_int(lc_caps.max_combined_texture_image_units);
++      case GL_SUBPIXEL_BITS:
++        return lc_int(lc_caps.subpixel_bits);
++      case GL_MAX_VIEWPORT_DIMS: {
++        std::array<GLint, 2> host = {0, 0};
++        ContextGL()->GetIntegerv(pname, host.data());
++        std::array<GLint, 2> value = {
++            host[0] > 0 && host[0] < lc_caps.max_viewport_dim
++                ? host[0]
++                : lc_caps.max_viewport_dim,
++            host[1] > 0 && host[1] < lc_caps.max_viewport_dim
++                ? host[1]
++                : lc_caps.max_viewport_dim};
++        return WebGLAny(script_state,
++                        DOMInt32Array::Create(base::span(value)));
++      }
++      case GL_ALIASED_LINE_WIDTH_RANGE:
++      case GL_ALIASED_POINT_SIZE_RANGE: {
++        std::array<GLfloat, 2> host = {0, 0};
++        ContextGL()->GetFloatv(pname, host.data());
++        float preset_max = pname == GL_ALIASED_LINE_WIDTH_RANGE
++                               ? 1.0f
++                               : lc_caps.point_size_max;
++        std::array<GLfloat, 2> value = {
++            host[0] > 0 ? host[0] : 1.0f,
++            host[1] > 0 && host[1] < preset_max ? host[1] : preset_max};
++        return WebGLAny(script_state,
++                        DOMFloat32Array::Create(base::span(value)));
++      }
++      case GL_MAX_DRAW_BUFFERS_EXT:
++      case GL_MAX_COLOR_ATTACHMENTS_EXT:
++        // WEBGL_draw_buffers (WebGL1); the same enum values are
++        // MAX_DRAW_BUFFERS / MAX_COLOR_ATTACHMENTS in WebGL2 and
++        // are answered in the WebGL2 getParameter. Extension-gated
++        // as in the stock switch below, clamped to the internal
++        // host limits Blink itself uses.
++        if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2()) {
++          GLint host = pname == GL_MAX_DRAW_BUFFERS_EXT
++                           ? MaxDrawBuffers()
++                           : MaxColorAttachments();
++          int preset = pname == GL_MAX_DRAW_BUFFERS_EXT
++                           ? lc_caps.max_draw_buffers
++                           : lc_caps.max_color_attachments;
++          return WebGLAny(script_state,
++                          host > 0 && host < preset ? host : preset);
++        }
++        break;
++      case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT:
++        // Extension-gated: only answer here when enabled, otherwise
++        // fall through to the stock error below.
++        if (ExtensionEnabled(kEXTTextureFilterAnisotropicName)) {
++          GLfloat host = 0;
++          ContextGL()->GetFloatv(pname, &host);
++          return WebGLAny(
++              script_state,
++              host > 0 && host < lc_caps.max_anisotropy
++                  ? host
++                  : lc_caps.max_anisotropy);
++        }
++        break;
++      default:
++        break;
++    }
++  }
+   const int kIntZero = 0;
+   switch (pname) {
+     case GL_ACTIVE_TEXTURE:
+@@ -4675,6 +4880,45 @@ WebGLShaderPrecisionFormat* WebGLRenderingContextBase::getShaderPrecisionFormat(
+       return nullptr;
+   }
+ 
++  // Life Changer: precision formats of the preset GPU family.
++  // highp float stays full fp32 (as on every preset family), so
++  // sites that require highp in the fragment shader keep working.
++  base::lc::WebglCaps lc_caps;
++  if (base::lc::GetWebglCaps(&lc_caps)) {
++    GLint range_min = 0;
++    GLint range_max = 0;
++    GLint precision = 0;
++    switch (precision_type) {
++      case GL_HIGH_FLOAT:
++        range_min = 127;
++        range_max = 127;
++        precision = 23;
++        break;
++      case GL_MEDIUM_FLOAT:
++      case GL_LOW_FLOAT:
++        range_min = lc_caps.medium_float_range;
++        range_max = lc_caps.medium_float_range;
++        precision = 10;
++        break;
++      case GL_HIGH_INT:
++        range_min = 31;
++        range_max = 31;
++        break;
++      case GL_MEDIUM_INT:
++        range_min = 15;
++        range_max = 15;
++        break;
++      case GL_LOW_INT:
++        range_min = 8;
++        range_max = 8;
++        break;
++      default:
++        break;
++    }
++    return MakeGarbageCollected<WebGLShaderPrecisionFormat>(
++        range_min, range_max, precision);
++  }
++
+   GLint range[2] = {0, 0};
+   GLint precision = 0;
+   ContextGL()->GetShaderPrecisionFormat(shader_type, precision_type, range,
+@@ -5518,6 +5762,14 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+   }
++  // Life Changer: perturb the copy handed to JS; the framebuffer
++  // and the drawing buffer keep their original pixels.
++  WebGLImageConversion::PixelStoreParams pack_params =
++      GetPackPixelStoreParams();
++  LcNoiseReadPixels(data, static_cast<size_t>(buffer_size.ValueOrDie()), x,
++                    y, width, height, format, type, pack_params.alignment,
++                    pack_params.row_length, pack_params.skip_pixels,
++                    pack_params.skip_rows);
+ }
+ 
+ void WebGLRenderingContextBase::RenderbufferStorageImpl(

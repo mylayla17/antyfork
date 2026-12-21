@@ -1,17 +1,18 @@
 diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
-index 31655cd..bbf2aac 100644
+index 31655cd..01c01ad 100644
 --- a/chrome/android/BUILD.gn
 +++ b/chrome/android/BUILD.gn
-@@ -112,6 +112,8 @@ if (_is_default_toolchain) {
+@@ -112,6 +112,9 @@ if (_is_default_toolchain) {
        "java/res_base/anim/no_anim.xml",
        "java/res_base/drawable/ic_launcher.xml",
        "java/res_base/drawable/ic_launcher_round.xml",
 +      "java/res_base/drawable/lc_icon_background.xml",
 +      "java/res_base/drawable/lc_icon_foreground.xml",
++      "java/res_base/raw/lc_presets.json",
        "java/res_base/font/chrome_google_sans.xml",
        "java/res_base/font/chrome_google_sans_bold.xml",
        "java/res_base/font/chrome_google_sans_medium.xml",
-@@ -2197,6 +2199,8 @@ if (_is_default_toolchain) {
+@@ -2197,6 +2200,8 @@ if (_is_default_toolchain) {
        "java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java",
        "java/src/org/chromium/chrome/browser/base/SplitCompatAppComponentFactory.java",
        "java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java",
@@ -121,6 +122,1538 @@ index 0000000..07504ba
 +        android:fillAlpha="0.55"
 +        android:pathData="M62,14 L58,46 L80,46 L42,94 L50,60 L62,60 Z"/>
 +</vector>
+diff --git a/chrome/android/java/res_base/raw/lc_presets.json b/chrome/android/java/res_base/raw/lc_presets.json
+new file mode 100644
+index 0000000..8680ff0
+--- /dev/null
++++ b/chrome/android/java/res_base/raw/lc_presets.json
+@@ -0,0 +1,1525 @@
++{
++ "version": 1,
++ "clusters": [
++  {
++   "id": "Snapdragon 7s Gen 2|Adreno (TM) 710|1220x2712|446|8|8",
++   "soc": "Snapdragon 7s Gen 2",
++   "gpu": "Adreno (TM) 710",
++   "width": 1220,
++   "height": 2712,
++   "densityDpi": 446,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "poco-x6-5g",
++     "label": "POCO X6 5G",
++     "manufacturer": "Xiaomi",
++     "model": "2311DRK48G",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "redmi-note-13-pro-5g",
++     "label": "Redmi Note 13 Pro 5G",
++     "manufacturer": "Xiaomi",
++     "model": "2312DRA50G",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 8300 Ultra|Mali-G615 MC6|1220x2712|446|8|8",
++   "soc": "Dimensity 8300 Ultra",
++   "gpu": "Mali-G615 MC6",
++   "width": 1220,
++   "height": 2712,
++   "densityDpi": 446,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "poco-x6-pro",
++     "label": "POCO X6 Pro",
++     "manufacturer": "Xiaomi",
++     "model": "2311DRK48C",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8s Gen 3|Adreno (TM) 735|1220x2712|446|8|8",
++   "soc": "Snapdragon 8s Gen 3",
++   "gpu": "Adreno (TM) 735",
++   "width": 1220,
++   "height": 2712,
++   "densityDpi": 446,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "poco-f6",
++     "label": "POCO F6",
++     "manufacturer": "Xiaomi",
++     "model": "24069PC21G",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 8200 Ultra|Mali-G610 MC6|1220x2712|446|8|8",
++   "soc": "Dimensity 8200 Ultra",
++   "gpu": "Mali-G610 MC6",
++   "width": 1220,
++   "height": 2712,
++   "densityDpi": 446,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "xiaomi-13t",
++     "label": "Xiaomi 13T",
++     "manufacturer": "Xiaomi",
++     "model": "2306EPN60G",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99 Ultra|Mali-G57 MC2|1220x2712|446|8|8",
++   "soc": "Helio G99 Ultra",
++   "gpu": "Mali-G57 MC2",
++   "width": 1220,
++   "height": 2712,
++   "densityDpi": 446,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "redmi-note-13-pro",
++     "label": "Redmi Note 13 Pro",
++     "manufacturer": "Xiaomi",
++     "model": "23117RA68G",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 7300 Ultra|Mali-G615 MC2|1220x2712|446|8|8",
++   "soc": "Dimensity 7300 Ultra",
++   "gpu": "Mali-G615 MC2",
++   "width": 1220,
++   "height": 2712,
++   "densityDpi": 446,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "redmi-note-14-pro-5g",
++     "label": "Redmi Note 14 Pro 5G",
++     "manufacturer": "Xiaomi",
++     "model": "24090RA29G",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "poco-x7",
++     "label": "POCO X7",
++     "manufacturer": "Xiaomi",
++     "model": "24095PCADG",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 7+ Gen 2|Adreno (TM) 725|1080x2400|395|8|8",
++   "soc": "Snapdragon 7+ Gen 2",
++   "gpu": "Adreno (TM) 725",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 395,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "poco-f5",
++     "label": "POCO F5",
++     "manufacturer": "Xiaomi",
++     "model": "23049PCD8G",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 6080|Mali-G57 MC2|1080x2400|395|8|6",
++   "soc": "Dimensity 6080",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 395,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "redmi-note-13",
++     "label": "Redmi Note 13",
++     "manufacturer": "Xiaomi",
++     "model": "23129RAA4G",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 685|Adreno (TM) 610|1080x2400|395|8|6",
++   "soc": "Snapdragon 685",
++   "gpu": "Adreno (TM) 610",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 395,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "redmi-note-12",
++     "label": "Redmi Note 12",
++     "manufacturer": "Xiaomi",
++     "model": "22111317I",
++     "androidVersions": [
++      "12"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99 Ultra|Mali-G57 MC2|1080x2400|395|8|8",
++   "soc": "Helio G99 Ultra",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 395,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "poco-m6-pro",
++     "label": "POCO M6 Pro",
++     "manufacturer": "Xiaomi",
++     "model": "2312FPCA6G",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8 Gen 3|Adreno (TM) 750|1200x2670|460|8|8",
++   "soc": "Snapdragon 8 Gen 3",
++   "gpu": "Adreno (TM) 750",
++   "width": 1200,
++   "height": 2670,
++   "densityDpi": 460,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "xiaomi-14",
++     "label": "Xiaomi 14",
++     "manufacturer": "Xiaomi",
++     "model": "23127PN0CG",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8 Gen 2|Adreno (TM) 740|1080x2400|414|8|8",
++   "soc": "Snapdragon 8 Gen 2",
++   "gpu": "Adreno (TM) 740",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 414,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "xiaomi-13",
++     "label": "Xiaomi 13",
++     "manufacturer": "Xiaomi",
++     "model": "2211133C",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G85|Mali-G52 MC2|720x1600|260|8|4",
++   "soc": "Helio G85",
++   "gpu": "Mali-G52 MC2",
++   "width": 720,
++   "height": 1600,
++   "densityDpi": 260,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "redmi-13c",
++     "label": "Redmi 13C",
++     "manufacturer": "Xiaomi",
++     "model": "23106RN0DA",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G81 Ultra|Mali-G52 MC2|720x1640|260|8|4",
++   "soc": "Helio G81 Ultra",
++   "gpu": "Mali-G52 MC2",
++   "width": 720,
++   "height": 1640,
++   "densityDpi": 260,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "redmi-14c",
++     "label": "Redmi 14C",
++     "manufacturer": "Xiaomi",
++     "model": "2409BRN2CA",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G81 Ultra|Mali-G52 MC2|720x1640|260|8|6",
++   "soc": "Helio G81 Ultra",
++   "gpu": "Mali-G52 MC2",
++   "width": 720,
++   "height": 1640,
++   "densityDpi": 260,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "poco-c75",
++     "label": "POCO C75",
++     "manufacturer": "Xiaomi",
++     "model": "2410FPCC5G",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Exynos 1480|Xclipse 530|1080x2340|390|8|8",
++   "soc": "Exynos 1480",
++   "gpu": "Xclipse 530",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 390,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "galaxy-a55",
++     "label": "Galaxy A55",
++     "manufacturer": "Samsung",
++     "model": "SM-A556B",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Exynos 1380|Mali-G68 MP5|1080x2340|390|8|6",
++   "soc": "Exynos 1380",
++   "gpu": "Mali-G68 MP5",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 390,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "galaxy-a35",
++     "label": "Galaxy A35",
++     "manufacturer": "Samsung",
++     "model": "SM-A356B",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Exynos 1380|Mali-G68 MP5|1080x2340|390|8|8",
++   "soc": "Exynos 1380",
++   "gpu": "Mali-G68 MP5",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 390,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "galaxy-a54",
++     "label": "Galaxy A54",
++     "manufacturer": "Samsung",
++     "model": "SM-A546B",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 1080|Mali-G68 MC4|1080x2340|390|8|6",
++   "soc": "Dimensity 1080",
++   "gpu": "Mali-G68 MC4",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 390,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "galaxy-a34",
++     "label": "Galaxy A34",
++     "manufacturer": "Samsung",
++     "model": "SM-A346B",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Exynos 1280|Mali-G68 MP4|1080x2340|390|8|6",
++   "soc": "Exynos 1280",
++   "gpu": "Mali-G68 MP4",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 390,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "galaxy-a25",
++     "label": "Galaxy A25",
++     "manufacturer": "Samsung",
++     "model": "SM-A256B",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99|Mali-G57 MC2|1080x2340|390|8|4",
++   "soc": "Helio G99",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 390,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "galaxy-a15",
++     "label": "Galaxy A15",
++     "manufacturer": "Samsung",
++     "model": "SM-A155F",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "galaxy-a16",
++     "label": "Galaxy A16",
++     "manufacturer": "Samsung",
++     "model": "SM-A165F",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8 Gen 2|Adreno (TM) 740|1080x2340|425|8|8",
++   "soc": "Snapdragon 8 Gen 2",
++   "gpu": "Adreno (TM) 740",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 425,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "galaxy-s23",
++     "label": "Galaxy S23",
++     "manufacturer": "Samsung",
++     "model": "SM-S911B",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Exynos 2400|Xclipse 940|1080x2340|416|10|8",
++   "soc": "Exynos 2400",
++   "gpu": "Xclipse 940",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 416,
++   "cores": 10,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "galaxy-s24",
++     "label": "Galaxy S24",
++     "manufacturer": "Samsung",
++     "model": "SM-S921B",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Exynos 2200|Xclipse 920|1080x2340|403|8|8",
++   "soc": "Exynos 2200",
++   "gpu": "Xclipse 920",
++   "width": 1080,
++   "height": 2340,
++   "densityDpi": 403,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "galaxy-s23-fe",
++     "label": "Galaxy S23 FE",
++     "manufacturer": "Samsung",
++     "model": "SM-S711B",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 680|Adreno (TM) 610|1080x2400|393|8|4",
++   "soc": "Snapdragon 680",
++   "gpu": "Adreno (TM) 610",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 393,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "galaxy-a05s",
++     "label": "Galaxy A05s",
++     "manufacturer": "Samsung",
++     "model": "SM-A057F",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G85|Mali-G52 MC2|720x1600|262|8|4",
++   "soc": "Helio G85",
++   "gpu": "Mali-G52 MC2",
++   "width": 720,
++   "height": 1600,
++   "densityDpi": 262,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "galaxy-a06",
++     "label": "Galaxy A06",
++     "manufacturer": "Samsung",
++     "model": "SM-A065F",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8 Gen 2|Adreno (TM) 740|1080x2640|426|8|8",
++   "soc": "Snapdragon 8 Gen 2",
++   "gpu": "Adreno (TM) 740",
++   "width": 1080,
++   "height": 2640,
++   "densityDpi": 426,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "galaxy-z-flip5",
++     "label": "Galaxy Z Flip5",
++     "manufacturer": "Samsung",
++     "model": "SM-F731B",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 7050|Mali-G68 MC4|1080x2412|394|8|8",
++   "soc": "Dimensity 7050",
++   "gpu": "Mali-G68 MC4",
++   "width": 1080,
++   "height": 2412,
++   "densityDpi": 394,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oppo-reno11",
++     "label": "OPPO Reno11",
++     "manufacturer": "OPPO",
++     "model": "CPH2599",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "oppo-reno10",
++     "label": "OPPO Reno10",
++     "manufacturer": "OPPO",
++     "model": "CPH2531",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 7300 Energy|Mali-G615 MC2|1080x2412|394|8|8",
++   "soc": "Dimensity 7300 Energy",
++   "gpu": "Mali-G615 MC2",
++   "width": 1080,
++   "height": 2412,
++   "densityDpi": 394,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oppo-reno12",
++     "label": "OPPO Reno12",
++     "manufacturer": "OPPO",
++     "model": "CPH2625",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 680|Adreno (TM) 610|1080x2400|409|8|8",
++   "soc": "Snapdragon 680",
++   "gpu": "Adreno (TM) 610",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 409,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oppo-a78",
++     "label": "OPPO A78",
++     "manufacturer": "OPPO",
++     "model": "CPH2565",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G85|Mali-G52 MC2|1080x2400|391|8|6",
++   "soc": "Helio G85",
++   "gpu": "Mali-G52 MC2",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 391,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "oppo-a58",
++     "label": "OPPO A58",
++     "manufacturer": "OPPO",
++     "model": "CPH2577",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G85|Mali-G52 MC2|720x1612|269|8|4",
++   "soc": "Helio G85",
++   "gpu": "Mali-G52 MC2",
++   "width": 720,
++   "height": 1612,
++   "densityDpi": 269,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "oppo-a18",
++     "label": "OPPO A18",
++     "manufacturer": "OPPO",
++     "model": "CPH2591",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "vivo-y17s",
++     "label": "vivo Y17s",
++     "manufacturer": "vivo",
++     "model": "V2310",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "tecno-spark-20",
++     "label": "TECNO Spark 20",
++     "manufacturer": "TECNO",
++     "model": "KJ5",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 695|Adreno (TM) 619|1080x2400|391|8|8",
++   "soc": "Snapdragon 695",
++   "gpu": "Adreno (TM) 619",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 391,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oppo-a98",
++     "label": "OPPO A98",
++     "manufacturer": "OPPO",
++     "model": "CPH2529",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 9300|Immortalis-G720 MC12|1264x2780|450|8|12",
++   "soc": "Dimensity 9300",
++   "gpu": "Immortalis-G720 MC12",
++   "width": 1264,
++   "height": 2780,
++   "densityDpi": 450,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oppo-find-x7",
++     "label": "OPPO Find X7",
++     "manufacturer": "OPPO",
++     "model": "PHZ110",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 7 Gen 3|Adreno (TM) 720|1260x2800|453|8|8",
++   "soc": "Snapdragon 7 Gen 3",
++   "gpu": "Adreno (TM) 720",
++   "width": 1260,
++   "height": 2800,
++   "densityDpi": 453,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "vivo-v30",
++     "label": "vivo V30",
++     "manufacturer": "vivo",
++     "model": "V2318",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "vivo-v40",
++     "label": "vivo V40",
++     "manufacturer": "vivo",
++     "model": "V2348",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 778G|Adreno (TM) 642L|1260x2800|453|8|8",
++   "soc": "Snapdragon 778G",
++   "gpu": "Adreno (TM) 642L",
++   "width": 1260,
++   "height": 2800,
++   "densityDpi": 453,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "vivo-v29",
++     "label": "vivo V29",
++     "manufacturer": "vivo",
++     "model": "V2250",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 9300|Immortalis-G720 MC12|1260x2800|453|8|12",
++   "soc": "Dimensity 9300",
++   "gpu": "Immortalis-G720 MC12",
++   "width": 1260,
++   "height": 2800,
++   "densityDpi": 453,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "vivo-x100",
++     "label": "vivo X100",
++     "manufacturer": "vivo",
++     "model": "V2309",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 680|Adreno (TM) 610|1080x2400|391|8|8",
++   "soc": "Snapdragon 680",
++   "gpu": "Adreno (TM) 610",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 391,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "vivo-y36",
++     "label": "vivo Y36",
++     "manufacturer": "vivo",
++     "model": "V2247",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G85|Mali-G52 MC2|1080x2388|395|8|6",
++   "soc": "Helio G85",
++   "gpu": "Mali-G52 MC2",
++   "width": 1080,
++   "height": 2388,
++   "densityDpi": 395,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "vivo-y27",
++     "label": "vivo Y27",
++     "manufacturer": "vivo",
++     "model": "V2248",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 4 Gen 2|Adreno (TM) 613|1080x2400|394|8|8",
++   "soc": "Snapdragon 4 Gen 2",
++   "gpu": "Adreno (TM) 613",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 394,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "vivo-y100",
++     "label": "vivo Y100",
++     "manufacturer": "vivo",
++     "model": "V2342",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 6 Gen 1|Adreno (TM) 710|1080x2412|394|8|8",
++   "soc": "Snapdragon 6 Gen 1",
++   "gpu": "Adreno (TM) 710",
++   "width": 1080,
++   "height": 2412,
++   "densityDpi": 394,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "realme-12-pro",
++     "label": "realme 12 Pro",
++     "manufacturer": "realme",
++     "model": "RMX3842",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99|Mali-G57 MC2|1080x2400|391|8|8",
++   "soc": "Helio G99",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 391,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "realme-11",
++     "label": "realme 11",
++     "manufacturer": "realme",
++     "model": "RMX3636",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 685|Adreno (TM) 610|1080x2400|392|8|6",
++   "soc": "Snapdragon 685",
++   "gpu": "Adreno (TM) 610",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 392,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "realme-c67",
++     "label": "realme C67",
++     "manufacturer": "realme",
++     "model": "RMX3890",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Unisoc T612|Mali-G57 MP1|1080x2400|391|8|6",
++   "soc": "Unisoc T612",
++   "gpu": "Mali-G57 MP1",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 391,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "realme-c53",
++     "label": "realme C53",
++     "manufacturer": "realme",
++     "model": "RMX3760",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8s Gen 3|Adreno (TM) 735|1264x2780|450|8|8",
++   "soc": "Snapdragon 8s Gen 3",
++   "gpu": "Adreno (TM) 735",
++   "width": 1264,
++   "height": 2780,
++   "densityDpi": 450,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "realme-gt6",
++     "label": "realme GT6",
++     "manufacturer": "realme",
++     "model": "RMX3851",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 6100+|Mali-G57 MC2|1080x2400|392|8|8",
++   "soc": "Dimensity 6100+",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 392,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "realme-12",
++     "label": "realme 12",
++     "manufacturer": "realme",
++     "model": "RMX3871",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 7050|Mali-G68 MC4|1080x2400|392|8|6",
++   "soc": "Dimensity 7050",
++   "gpu": "Mali-G68 MC4",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 392,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "realme-narzo-70",
++     "label": "realme Narzo 70",
++     "manufacturer": "realme",
++     "model": "RMX3869",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99 Ultimate|Mali-G57 MC2|1080x2436|393|8|8",
++   "soc": "Helio G99 Ultimate",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2436,
++   "densityDpi": 393,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "infinix-note-40",
++     "label": "Infinix Note 40",
++     "manufacturer": "Infinix",
++     "model": "X6853",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "tecno-pova-6",
++     "label": "TECNO Pova 6",
++     "manufacturer": "TECNO",
++     "model": "LI7",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 8200 Ultimate|Mali-G610 MC6|1080x2436|393|8|8",
++   "soc": "Dimensity 8200 Ultimate",
++   "gpu": "Mali-G610 MC6",
++   "width": 1080,
++   "height": 2436,
++   "densityDpi": 393,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "infinix-gt-20-pro",
++     "label": "Infinix GT 20 Pro",
++     "manufacturer": "Infinix",
++     "model": "X6871",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Unisoc T606|Mali-G57 MP1|720x1612|269|8|4",
++   "soc": "Unisoc T606",
++   "gpu": "Mali-G57 MP1",
++   "width": 720,
++   "height": 1612,
++   "densityDpi": 269,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "infinix-hot-40i",
++     "label": "Infinix Hot 40i",
++     "manufacturer": "Infinix",
++     "model": "X6528",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    },
++    {
++     "id": "infinix-smart-8",
++     "label": "Infinix Smart 8",
++     "manufacturer": "Infinix",
++     "model": "X6525",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 8020|Mali-G77 MC9|1080x2400|392|8|8",
++   "soc": "Dimensity 8020",
++   "gpu": "Mali-G77 MC9",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 392,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "infinix-zero-30",
++     "label": "Infinix Zero 30",
++     "manufacturer": "Infinix",
++     "model": "X6731",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99|Mali-G57 MC2|1080x2460|395|8|8",
++   "soc": "Helio G99",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2460,
++   "densityDpi": 395,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "infinix-note-30",
++     "label": "Infinix Note 30",
++     "manufacturer": "Infinix",
++     "model": "X6833",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G99|Mali-G57 MC2|1080x2436|393|8|8",
++   "soc": "Helio G99",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2436,
++   "densityDpi": 393,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "tecno-camon-30",
++     "label": "TECNO Camon 30",
++     "manufacturer": "TECNO",
++     "model": "CL6",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Helio G37|PowerVR GE8320|720x1612|269|8|4",
++   "soc": "Helio G37",
++   "gpu": "PowerVR GE8320",
++   "width": 720,
++   "height": 1612,
++   "densityDpi": 269,
++   "cores": 8,
++   "deviceMemoryGb": 4,
++   "models": [
++    {
++     "id": "tecno-spark-10",
++     "label": "TECNO Spark 10",
++     "manufacturer": "TECNO",
++     "model": "KI5q",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Tensor G3|Mali-G715 MC7|1080x2400|430|9|8",
++   "soc": "Tensor G3",
++   "gpu": "Mali-G715 MC7",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 430,
++   "cores": 9,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "pixel-8a",
++     "label": "Pixel 8a",
++     "manufacturer": "Google",
++     "model": "Pixel 8a",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Tensor G3|Mali-G715 MC7|1080x2400|428|9|8",
++   "soc": "Tensor G3",
++   "gpu": "Mali-G715 MC7",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 428,
++   "cores": 9,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "pixel-8",
++     "label": "Pixel 8",
++     "manufacturer": "Google",
++     "model": "Pixel 8",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Tensor G2|Mali-G710 MC7|1080x2400|429|8|8",
++   "soc": "Tensor G2",
++   "gpu": "Mali-G710 MC7",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 429,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "pixel-7a",
++     "label": "Pixel 7a",
++     "manufacturer": "Google",
++     "model": "Pixel 7a",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Tensor G2|Mali-G710 MC7|1080x2400|416|8|8",
++   "soc": "Tensor G2",
++   "gpu": "Mali-G710 MC7",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 416,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "pixel-7",
++     "label": "Pixel 7",
++     "manufacturer": "Google",
++     "model": "Pixel 7",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Tensor|Mali-G78 MP20|1080x2400|429|8|6",
++   "soc": "Tensor",
++   "gpu": "Mali-G78 MP20",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 429,
++   "cores": 8,
++   "deviceMemoryGb": 6,
++   "models": [
++    {
++     "id": "pixel-6a",
++     "label": "Pixel 6a",
++     "manufacturer": "Google",
++     "model": "Pixel 6a",
++     "androidVersions": [
++      "12"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 695|Adreno (TM) 619|1080x2400|402|8|8",
++   "soc": "Snapdragon 695",
++   "gpu": "Adreno (TM) 619",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 402,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "moto-g84",
++     "label": "Moto G84",
++     "manufacturer": "Motorola",
++     "model": "XT2347",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 8020|Mali-G77 MC9|1080x2400|402|8|8",
++   "soc": "Dimensity 8020",
++   "gpu": "Mali-G77 MC9",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 402,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "moto-edge-40",
++     "label": "Moto Edge 40",
++     "manufacturer": "Motorola",
++     "model": "XT2303",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 7020|Mali-G57 MC2|1080x2400|405|8|8",
++   "soc": "Dimensity 7020",
++   "gpu": "Mali-G57 MC2",
++   "width": 1080,
++   "height": 2400,
++   "densityDpi": 405,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "moto-g54",
++     "label": "Moto G54",
++     "manufacturer": "Motorola",
++     "model": "XT2343",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Dimensity 9000|Mali-G710 MC10|1240x2772|450|8|8",
++   "soc": "Dimensity 9000",
++   "gpu": "Mali-G710 MC10",
++   "width": 1240,
++   "height": 2772,
++   "densityDpi": 450,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oneplus-nord-3",
++     "label": "OnePlus Nord 3",
++     "manufacturer": "OnePlus",
++     "model": "CPH2493",
++     "androidVersions": [
++      "13"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 8 Gen 2|Adreno (TM) 740|1264x2780|450|8|8",
++   "soc": "Snapdragon 8 Gen 2",
++   "gpu": "Adreno (TM) 740",
++   "width": 1264,
++   "height": 2780,
++   "densityDpi": 450,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oneplus-12r",
++     "label": "OnePlus 12R",
++     "manufacturer": "OnePlus",
++     "model": "CPH2585",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  },
++  {
++   "id": "Snapdragon 7 Gen 3|Adreno (TM) 720|1080x2412|394|8|8",
++   "soc": "Snapdragon 7 Gen 3",
++   "gpu": "Adreno (TM) 720",
++   "width": 1080,
++   "height": 2412,
++   "densityDpi": 394,
++   "cores": 8,
++   "deviceMemoryGb": 8,
++   "models": [
++    {
++     "id": "oneplus-nord-ce4",
++     "label": "OnePlus Nord CE4",
++     "manufacturer": "OnePlus",
++     "model": "CPH2613",
++     "androidVersions": [
++      "14"
++     ],
++     "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
++    }
++   ]
++  }
++ ]
++}
+\ No newline at end of file
 diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
 index cc1f2a3..67c5b9b 100644
 --- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
@@ -135,10 +1668,18 @@ index cc1f2a3..67c5b9b 100644
      <string name="search_widget_title" translatable="false">Chromium search</string>
      <string name="quick_action_search_widget_title" translatable="false">Chromium quick action search</string>
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
-index 19c3b81..694cea5 100644
+index 19c3b81..55f9c53 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
-@@ -27,7 +27,6 @@ import org.chromium.base.IntentUtils;
+@@ -8,6 +8,7 @@ import android.app.Application;
+ import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.SharedPreferences;
+ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageManager;
+ import android.content.res.Configuration;
+@@ -27,7 +28,6 @@ import org.chromium.base.IntentUtils;
  import org.chromium.base.LocaleUtils;
  import org.chromium.base.Log;
  import org.chromium.base.PackageUtils;
@@ -146,7 +1687,7 @@ index 19c3b81..694cea5 100644
  import org.chromium.base.ServiceLoaderUtil;
  import org.chromium.base.TraceEvent;
  import org.chromium.base.library_loader.LibraryLoader;
-@@ -41,6 +40,7 @@ import org.chromium.build.annotations.NullMarked;
+@@ -41,6 +41,7 @@ import org.chromium.build.annotations.NullMarked;
  import org.chromium.build.annotations.Nullable;
  import org.chromium.chrome.browser.crash.ApplicationStatusTracker;
  import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -154,19 +1695,51 @@ index 19c3b81..694cea5 100644
  import org.chromium.chrome.browser.language.AppLocaleUtils;
  import org.chromium.chrome.browser.language.GlobalAppLocaleController;
  import org.chromium.chrome.browser.metrics.UmaUtils;
-@@ -151,6 +151,11 @@ public class SplitCompatApplication extends Application {
+@@ -129,6 +130,31 @@ public class SplitCompatApplication extends Application {
+         super.startActivity(intent, options);
+     }
+ 
++    /**
++     * Life Changer: per-profile SharedPreferences by renaming at the
++     * Application level. The base context stays a stock ContextImpl,
++     * so framework receiver/provider/service instantiation is
++     * untouched. Only browser-process prefs are renamed; child
++     * processes keep stock names.
++     */
++    @Override
++    public SharedPreferences getSharedPreferences(String name, int mode) {
++        if (isBrowserProcess()) {
++            return super.getSharedPreferences(
++                    LcProfiles.prefsName(this, name), mode);
++        }
++        return super.getSharedPreferences(name, mode);
++    }
++
++    @Override
++    public boolean deleteSharedPreferences(String name) {
++        if (isBrowserProcess()) {
++            return super.deleteSharedPreferences(
++                    LcProfiles.prefsName(this, name));
++        }
++        return super.deleteSharedPreferences(name);
++    }
++
+     // Called by the framework for ALL processes. Runs before ContentProviders are created.
+     // Quirk: context.getApplicationContext() returns null during this method.
+     @Override
+@@ -151,6 +177,11 @@ public class SplitCompatApplication extends Application {
              }
          }
  
-+        if (isBrowserProcess) {
-+            // Life Changer: per-profile SharedPreferences. Wrap after
-+            // the locale override above so the wrapper is the base.
-+            context = LcProfiles.wrapContext(context);
-+        }
++        // Life Changer: the base context is deliberately NOT wrapped.
++        // A ContextWrapper base breaks Android internals that cast it
++        // to ContextImpl when instantiating receivers/providers
++        // (ClassCastException on device). Per-profile
++        // SharedPreferences are renamed in getSharedPreferences below.
          super.attachBaseContext(context);
          // Perform initialization of globals common to all processes.
          ContextUtils.initApplicationContext(this);
-@@ -224,7 +229,9 @@ public class SplitCompatApplication extends Application {
+@@ -224,7 +255,9 @@ public class SplitCompatApplication extends Application {
              // (see ChildProcessService.java).
              CommandLineInitUtil.initCommandLine(
                      COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
@@ -179,10 +1752,10 @@ index 19c3b81..694cea5 100644
              // for Chrome is just the browser process).
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
 new file mode 100644
-index 0000000..a3ac6ac
+index 0000000..ab2e3ff
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,1631 @@
 +// Copyright 2026 The Life Changer Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -198,11 +1771,13 @@ index 0000000..a3ac6ac
 +import android.graphics.Color;
 +import android.graphics.Typeface;
 +import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
 +import android.os.Bundle;
 +import android.os.Process;
 +import android.text.Editable;
 +import android.text.InputType;
 +import android.text.TextWatcher;
++import android.view.Gravity;
 +import android.view.View;
 +import android.view.ViewGroup;
 +import android.widget.ArrayAdapter;
@@ -211,44 +1786,73 @@ index 0000000..a3ac6ac
 +import android.widget.LinearLayout;
 +import android.widget.ScrollView;
 +import android.widget.Spinner;
++import android.widget.Switch;
 +import android.widget.TextView;
 +import android.widget.Toast;
 +
++import org.json.JSONArray;
++import org.json.JSONObject;
++
 +import java.io.BufferedReader;
++import java.io.File;
++import java.io.InputStream;
 +import java.io.InputStreamReader;
++import java.io.OutputStream;
 +import java.net.HttpURLConnection;
 +import java.net.InetSocketAddress;
 +import java.net.Proxy;
 +import java.net.URL;
 +import java.nio.charset.StandardCharsets;
 +import java.util.ArrayList;
++import java.util.LinkedHashSet;
 +import java.util.List;
 +import java.util.Locale;
++import java.util.Set;
 +
 +/**
-+ * Life Changer profile manager. Launcher activity: list, search,
-+ * create, duplicate, delete, edit (preset/language/timezone/optional
-+ * proxy) and Launch. Programmatic views only, palette from the
-+ * approved UX: background #0c1015, lime #b8e62e to teal #2dd4bf.
++ * Life Changer manager: launcher activity with bottom tabs
++ * (Profil / Proxy / Scenario / Akun), profile cards, full-screen
++ * create + persona editor + proxy/cookie screens, following the
++ * approved UX mockup. Programmatic views only, dark theme, lime
++ * #b8e62e to teal #2dd4bf accent.
 + */
 +public class LcProfileManagerActivity extends Activity {
 +    private static final int BG = Color.parseColor("#0c1015");
 +    private static final int CARD = Color.parseColor("#131922");
++    private static final int CARD2 = Color.parseColor("#171f2a");
 +    private static final int LINE = Color.parseColor("#232e3d");
 +    private static final int TEXT = Color.parseColor("#eef3f8");
 +    private static final int MUTED = Color.parseColor("#93a3b5");
++    private static final int FAINT = Color.parseColor("#5f7085");
 +    private static final int LIME = Color.parseColor("#b8e62e");
 +    private static final int TEAL = Color.parseColor("#2dd4bf");
++    private static final int GREEN = Color.parseColor("#7ee08a");
 +    private static final int AMBER = Color.parseColor("#f5b84c");
 +    private static final int RED = Color.parseColor("#f26d6d");
-+    private static final String[] PROXY_TYPES = {"direct", "http", "https", "socks5"};
++    private static final int DARK = Color.parseColor("#0c1015");
++    private static final String[] PROXY_TYPES =
++            {"direct", "http", "https", "socks5"};
 +    private static final String[] PROXY_LABELS = {
 +        "Direct (tanpa proxy / VPN eksternal)", "HTTP", "HTTPS", "SOCKS5"
 +    };
++    private static final int REQ_EXPORT_BACKUP = 41;
++    private static final int REQ_IMPORT_BACKUP = 42;
++    private static final int REQ_EXPORT_COOKIE = 43;
++    private static final int REQ_IMPORT_COOKIE = 44;
 +
 +    private static boolean sRestartNeeded;
-+    private LinearLayout mList;
++    private static boolean sUnlocked;
++
++    private LinearLayout mContent;
++    private LinearLayout mTabBar;
++    private String mTab = "profil";
 +    private String mQuery = "";
++    private String mTagFilter = "";
++    private Runnable mBackAction;
++    private LcProfiles.Profile mCookieProfile;
++    private boolean mCookieNetscape;
++
++    // ---------- view helpers ----------
 +
 +    private int dp(int v) {
 +        return Math.round(v * getResources().getDisplayMetrics().density);
@@ -257,6 +1861,14 @@ index 0000000..a3ac6ac
 +    private GradientDrawable rounded(int color, int radiusDp) {
 +        GradientDrawable d = new GradientDrawable();
 +        d.setColor(color);
++        d.setCornerRadius(dp(radiusDp));
++        return d;
++    }
++
++    private GradientDrawable gradient(int radiusDp) {
++        GradientDrawable d = new GradientDrawable(
++                GradientDrawable.Orientation.LEFT_RIGHT,
++                new int[] {LIME, TEAL});
 +        d.setCornerRadius(dp(radiusDp));
 +        return d;
 +    }
@@ -270,117 +1882,409 @@ index 0000000..a3ac6ac
 +        return t;
 +    }
 +
-+    @Override
-+    protected void onCreate(Bundle savedInstanceState) {
-+        super.onCreate(savedInstanceState);
-+        ScrollView scroll = new ScrollView(this);
-+        scroll.setBackgroundColor(BG);
-+        LinearLayout root = new LinearLayout(this);
-+        root.setOrientation(LinearLayout.VERTICAL);
-+        root.setPadding(dp(18), dp(22), dp(18), dp(28));
-+        scroll.addView(root);
-+
-+        TextView title = text("⚡ Life Changer", 26, TEXT, true);
-+        root.addView(title);
-+        TextView sub = text("Profil antidetect · preset mengikuti HP ini",
-+                13, MUTED, false);
-+        sub.setPadding(0, dp(4), 0, dp(16));
-+        root.addView(sub);
-+
-+        EditText search = new EditText(this);
-+        search.setHint("Cari profil, tag, proxy…");
-+        search.setHintTextColor(MUTED);
-+        search.setTextColor(TEXT);
-+        search.setSingleLine(true);
-+        search.setBackground(rounded(CARD, 14));
-+        search.setPadding(dp(14), dp(12), dp(14), dp(12));
-+        search.addTextChangedListener(new TextWatcher() {
-+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
-+                mQuery = s.toString().toLowerCase(Locale.ROOT);
-+                render();
-+            }
-+            @Override public void afterTextChanged(Editable s) {}
-+        });
-+        root.addView(search);
-+
-+        mList = new LinearLayout(this);
-+        mList.setOrientation(LinearLayout.VERTICAL);
-+        root.addView(mList);
-+
-+        Button add = new Button(this);
-+        add.setText("+  Profil Baru");
-+        add.setTextColor(Color.parseColor("#0c1015"));
-+        add.setTypeface(Typeface.DEFAULT_BOLD);
-+        GradientDrawable grad = new GradientDrawable(
-+                GradientDrawable.Orientation.LEFT_RIGHT, new int[] {LIME, TEAL});
-+        grad.setCornerRadius(dp(16));
-+        add.setBackground(grad);
-+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
-+        lp.topMargin = dp(16);
-+        add.setLayoutParams(lp);
-+        add.setOnClickListener(v -> editProfile(null));
-+        root.addView(add);
-+
-+        setContentView(scroll);
-+        render();
++    private TextView section(String s) {
++        TextView t = text(s.toUpperCase(Locale.ROOT), 11, FAINT, true);
++        t.setLetterSpacing(0.12f);
++        t.setPadding(0, dp(20), 0, dp(8));
++        return t;
 +    }
 +
-+    @Override
-+    protected void onResume() {
-+        super.onResume();
-+        if (mList != null) render();
-+    }
-+
-+    private void render() {
-+        mList.removeAllViews();
-+        List<LcProfiles.Profile> profiles = LcProfiles.load(this);
-+        String activeId = LcProfiles.activeId(this);
-+        int shown = 0;
-+        for (LcProfiles.Profile p : profiles) {
-+            String hay = (p.name + " " + p.tag + " " + p.proxyLabel())
-+                    .toLowerCase(Locale.ROOT);
-+            if (!mQuery.isEmpty() && !hay.contains(mQuery)) continue;
-+            shown++;
-+            mList.addView(card(p, p.id.equals(activeId)));
-+        }
-+        if (shown == 0) {
-+            TextView empty = text("Tidak ada profil cocok.", 14, MUTED, false);
-+            empty.setPadding(0, dp(20), 0, 0);
-+            mList.addView(empty);
-+        }
-+    }
-+
-+    private View card(LcProfiles.Profile p, boolean active) {
++    private LinearLayout cardBox() {
 +        LinearLayout card = new LinearLayout(this);
 +        card.setOrientation(LinearLayout.VERTICAL);
 +        card.setBackground(rounded(CARD, 20));
 +        card.setPadding(dp(16), dp(14), dp(16), dp(14));
 +        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++                ViewGroup.LayoutParams.MATCH_PARENT,
++                ViewGroup.LayoutParams.WRAP_CONTENT);
 +        lp.topMargin = dp(12);
 +        card.setLayoutParams(lp);
++        return card;
++    }
 +
++    private Button primaryButton(String label, View.OnClickListener l) {
++        Button b = new Button(this);
++        b.setText(label);
++        b.setTextColor(DARK);
++        b.setTypeface(Typeface.DEFAULT_BOLD);
++        b.setBackground(gradient(14));
++        b.setLayoutParams(new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
++        b.setOnClickListener(l);
++        return b;
++    }
++
++    private Button ghostButton(String label, View.OnClickListener l) {
++        Button b = new Button(this);
++        b.setText(label);
++        b.setTextColor(TEXT);
++        b.setBackground(rounded(CARD2, 13));
++        b.setLayoutParams(new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
++        b.setOnClickListener(l);
++        return b;
++    }
++
++    private Button smallButton(String label, View.OnClickListener l) {
++        Button b = new Button(this);
++        b.setText(label);
++        b.setTextColor(TEXT);
++        b.setTextSize(13);
++        b.setBackground(rounded(CARD2, 13));
++        LinearLayout.LayoutParams lp =
++                new LinearLayout.LayoutParams(0, dp(46), 1f);
++        lp.leftMargin = dp(8);
++        b.setLayoutParams(lp);
++        b.setOnClickListener(l);
++        return b;
++    }
++
++    private EditText field(LinearLayout parent, String label, String hint,
++            String value) {
++        if (label != null) {
++            TextView l = text(label, 12, MUTED, true);
++            l.setPadding(0, dp(14), 0, dp(6));
++            parent.addView(l);
++        }
++        EditText e = new EditText(this);
++        e.setHint(hint);
++        e.setHintTextColor(FAINT);
++        e.setText(value == null ? "" : value);
++        e.setTextColor(TEXT);
++        e.setSingleLine(true);
++        e.setBackground(rounded(CARD2, 12));
++        e.setPadding(dp(14), dp(12), dp(14), dp(12));
++        parent.addView(e);
++        return e;
++    }
++
++    private Switch toggleRow(LinearLayout parent, String label, String sub,
++            boolean checked) {
++        LinearLayout row = new LinearLayout(this);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        row.setPadding(0, dp(10), 0, dp(10));
++        LinearLayout texts = new LinearLayout(this);
++        texts.setOrientation(LinearLayout.VERTICAL);
++        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
++                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        texts.addView(text(label, 15, TEXT, false));
++        if (sub != null) texts.addView(text(sub, 12, MUTED, false));
++        row.addView(texts);
++        Switch sw = new Switch(this);
++        sw.setChecked(checked);
++        row.addView(sw);
++        parent.addView(row);
++        return sw;
++    }
++
++    private void toast(String msg) {
++        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
++    }
++
++    // ---------- lifecycle / shell ----------
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        LcProfiles.installCrashLogger(this);
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        root.setBackgroundColor(BG);
++        ScrollView scroll = new ScrollView(this);
++        scroll.setLayoutParams(new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
++        mContent = new LinearLayout(this);
++        mContent.setOrientation(LinearLayout.VERTICAL);
++        mContent.setPadding(dp(18), dp(22), dp(18), dp(28));
++        scroll.addView(mContent);
++        root.addView(scroll);
++        mTabBar = new LinearLayout(this);
++        mTabBar.setOrientation(LinearLayout.HORIZONTAL);
++        mTabBar.setBackgroundColor(CARD);
++        mTabBar.setPadding(dp(8), dp(6), dp(8), dp(10));
++        root.addView(mTabBar);
++        setContentView(root);
++        maybeUnlock();
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (mContent != null && mBackAction == null) showTab(mTab);
++    }
++
++    @Override
++    public void onBackPressed() {
++        if (mBackAction != null) {
++            Runnable back = mBackAction;
++            mBackAction = null;
++            back.run();
++        } else {
++            super.onBackPressed();
++        }
++    }
++
++    private void maybeUnlock() {
++        JSONObject settings = LcProfiles.loadSettings(this);
++        String pinHash = settings.optString("pinHash", "");
++        if (pinHash.isEmpty() || sUnlocked) {
++            showTab("profil");
++            return;
++        }
++        mContent.removeAllViews();
++        mTabBar.removeAllViews();
++        mContent.addView(text("⚡ Life Changer", 26, TEXT, true));
++        mContent.addView(text("Masukkan PIN untuk membuka.", 14, MUTED, false));
++        EditText pin = field(mContent, "PIN", "PIN", "");
++        pin.setInputType(InputType.TYPE_CLASS_NUMBER
++                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
++        mContent.addView(primaryButton("Buka", v -> {
++            if (LcProfiles.hashPin(pin.getText().toString()).equals(pinHash)) {
++                sUnlocked = true;
++                showTab("profil");
++            } else {
++                toast("PIN salah.");
++            }
++        }));
++    }
++
++    private void renderTabBar() {
++        mTabBar.removeAllViews();
++        String[][] tabs = {
++            {"profil", "Profil"}, {"proxy", "Proxy"},
++            {"scenario", "Scenario"}, {"akun", "Akun"}
++        };
++        for (String[] tab : tabs) {
++            Button b = new Button(this);
++            b.setText(tab[1]);
++            boolean active = tab[0].equals(mTab) && mBackAction == null;
++            b.setTextColor(active ? DARK : MUTED);
++            b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
++            b.setBackground(active ? gradient(12) : rounded(CARD, 12));
++            b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
++            String key = tab[0];
++            b.setOnClickListener(v -> {
++                mBackAction = null;
++                showTab(key);
++            });
++            mTabBar.addView(b);
++        }
++    }
++
++    private void showTab(String tab) {
++        mTab = tab;
++        mBackAction = null;
++        renderTabBar();
++        mContent.removeAllViews();
++        try {
++            switch (tab) {
++                case "proxy": renderProxyTab(); break;
++                case "scenario": renderScenarioTab(); break;
++                case "akun": renderAccountTab(); break;
++                default: renderProfilesTab(); break;
++            }
++        } catch (Throwable t) {
++            LcProfiles.logCrash(this, "render tab " + tab, t);
++            mContent.addView(text("Terjadi error: " + t.getMessage()
++                    + "\nDetail di crash.log (tab Akun).", 14, RED, false));
++        }
++    }
++
++    private void showScreen(Runnable render) {
++        mContent.removeAllViews();
++        renderTabBar();
++        try {
++            render.run();
++        } catch (Throwable t) {
++            LcProfiles.logCrash(this, "render screen", t);
++            mContent.addView(text("Terjadi error: " + t.getMessage(), 14,
++                    RED, false));
++        }
++    }
++
++    // ---------- tab Profil ----------
++
++    private void renderProfilesTab() {
++        List<LcProfiles.Profile> profiles = LcProfiles.load(this);
++        String activeId = LcProfiles.activeId(this);
++        mContent.addView(text("⚡ Life Changer", 26, TEXT, true));
++        LcProfiles.Preset host = LcProfiles.hostPreset(this);
++        TextView sub = text("Profil antidetect · preset mengikuti "
++                + host.label, 13, MUTED, false);
++        sub.setPadding(0, dp(4), 0, dp(16));
++        mContent.addView(sub);
++
++        EditText search = new EditText(this);
++        search.setHint("Cari profil, tag, proxy…");
++        search.setHintTextColor(FAINT);
++        search.setTextColor(TEXT);
++        search.setText(mQuery);
++        search.setSingleLine(true);
++        search.setBackground(rounded(CARD, 14));
++        search.setPadding(dp(14), dp(12), dp(14), dp(12));
++        mContent.addView(search);
++
++        // Tag filter chips.
++        Set<String> tags = new LinkedHashSet<>();
++        for (LcProfiles.Profile p : profiles) {
++            if (!p.tag.isEmpty()) tags.add(p.tag);
++        }
++        LinearLayout chips = new LinearLayout(this);
++        chips.setOrientation(LinearLayout.HORIZONTAL);
++        chips.setPadding(0, dp(12), 0, 0);
++        chips.addView(chip("Semua", mTagFilter.isEmpty(), v -> {
++            mTagFilter = "";
++            showTab("profil");
++        }));
++        for (String tag : tags) {
++            chips.addView(chip(tag, tag.equals(mTagFilter), v -> {
++                mTagFilter = tag;
++                showTab("profil");
++            }));
++        }
++        mContent.addView(chips);
++
++        // Statistics.
++        int activeCount = 0;
++        int scoreSum = 0;
++        for (LcProfiles.Profile p : profiles) {
++            if (!p.archived) activeCount++;
++            scoreSum += LcProfiles.consistencyScore(this, p, new ArrayList<>());
++        }
++        int avg = profiles.isEmpty() ? 0 : scoreSum / profiles.size();
++        LinearLayout stats = cardBox();
++        stats.setOrientation(LinearLayout.HORIZONTAL);
++        stats.addView(statBox(String.valueOf(profiles.size()), "Total profil"));
++        stats.addView(statBox(String.valueOf(activeCount), "Aktif"));
++        stats.addView(statBox(avg + "/100", "Konsistensi"));
++        mContent.addView(stats);
++
++        LinearLayout list = new LinearLayout(this);
++        list.setOrientation(LinearLayout.VERTICAL);
++        mContent.addView(list);
++        Runnable renderList = () -> {
++            list.removeAllViews();
++            int shown = 0;
++            for (LcProfiles.Profile p : LcProfiles.load(this)) {
++                String hay = (p.name + " " + p.tag + " " + p.proxyLabel())
++                        .toLowerCase(Locale.ROOT);
++                if (!mQuery.isEmpty()
++                        && !hay.contains(mQuery.toLowerCase(Locale.ROOT))) {
++                    continue;
++                }
++                if (!mTagFilter.isEmpty() && !mTagFilter.equals(p.tag)) {
++                    continue;
++                }
++                shown++;
++                list.addView(profileCard(p, p.id.equals(activeId)));
++            }
++            if (shown == 0) {
++                TextView empty = text("Tidak ada profil cocok.", 14, MUTED,
++                        false);
++                empty.setPadding(0, dp(20), 0, 0);
++                list.addView(empty);
++            }
++        };
++        renderList.run();
++        search.addTextChangedListener(new TextWatcher() {
++            @Override public void beforeTextChanged(CharSequence s, int a,
++                    int b, int c) {}
++            @Override public void onTextChanged(CharSequence s, int a, int b,
++                    int c) {
++                mQuery = s.toString();
++                renderList.run();
++            }
++            @Override public void afterTextChanged(Editable s) {}
++        });
++
++        Button add = primaryButton("+  Profil Baru",
++                v -> editProfileScreen(null));
++        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)
++                add.getLayoutParams();
++        lp.topMargin = dp(18);
++        mContent.addView(add);
++    }
++
++    private Button chip(String label, boolean active,
++            View.OnClickListener l) {
++        Button b = new Button(this);
++        b.setText(label);
++        b.setTextSize(13);
++        b.setTextColor(active ? DARK : MUTED);
++        b.setBackground(active ? gradient(20) : rounded(CARD, 20));
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
++        lp.rightMargin = dp(8);
++        b.setLayoutParams(lp);
++        b.setOnClickListener(l);
++        return b;
++    }
++
++    private LinearLayout statBox(String value, String label) {
++        LinearLayout box = new LinearLayout(this);
++        box.setOrientation(LinearLayout.VERTICAL);
++        box.setGravity(Gravity.CENTER);
++        box.setLayoutParams(new LinearLayout.LayoutParams(0,
++                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        box.addView(text(value, 20, TEXT, true));
++        box.addView(text(label, 12, MUTED, false));
++        return box;
++    }
++
++    private View profileCard(LcProfiles.Profile p, boolean active) {
++        LinearLayout card = cardBox();
 +        LcProfiles.Preset preset = LcProfiles.presetById(this, p.presetId);
-+        boolean matches = LcProfiles.presetMatchesHost(this, p);
++        boolean matches = LcProfiles.presetMatchesHost(this, preset);
++        List<String> notes = new ArrayList<>();
++        int score = LcProfiles.consistencyScore(this, p, notes);
 +
-+        TextView name = text((active ? "● " : "○ ") + p.name, 17, TEXT, true);
-+        card.addView(name);
-+        TextView meta = text(preset.label + " · " + preset.width + "×" + preset.height
-+                + " · " + p.timezone, 13, MUTED, false);
-+        meta.setPadding(0, dp(3), 0, 0);
++        LinearLayout head = new LinearLayout(this);
++        head.setOrientation(LinearLayout.HORIZONTAL);
++        head.setGravity(Gravity.CENTER_VERTICAL);
++        TextView avatar = text(p.name.isEmpty() ? "?"
++                : p.name.substring(0, 1).toUpperCase(Locale.ROOT),
++                18, DARK, true);
++        avatar.setGravity(Gravity.CENTER);
++        avatar.setBackground(gradient(14));
++        avatar.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
++        head.addView(avatar);
++        LinearLayout titles = new LinearLayout(this);
++        titles.setOrientation(LinearLayout.VERTICAL);
++        titles.setPadding(dp(12), 0, 0, 0);
++        titles.setLayoutParams(new LinearLayout.LayoutParams(0,
++                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        TextView name = text(p.name, 17, TEXT, true);
++        titles.addView(name);
++        titles.addView(text((active ? "● aktif · " : "○ ")
++                + preset.label + " · " + preset.width + "×" + preset.height
++                + " · skor " + score, 12,
++                active ? GREEN : MUTED, false));
++        head.addView(titles);
++        card.addView(head);
++
++        TextView meta = text(preset.soc + " · " + preset.gpu + " · "
++                + p.language + " · " + p.timezone
++                + (p.tag.isEmpty() ? "" : " · 🏷 " + p.tag)
++                + (p.archived ? " · arsip" : ""), 12, MUTED, false);
++        meta.setPadding(0, dp(8), 0, 0);
 +        card.addView(meta);
 +        int proxyColor = "direct".equals(p.proxyType) ? MUTED
 +                : (p.hasProxy() ? TEAL : AMBER);
-+        TextView proxy = text(p.proxyLabel()
-+                + (p.tag.isEmpty() ? "" : "  ·  " + p.tag), 13, proxyColor, false);
++        TextView proxy = text(p.proxyLabel(), 13, proxyColor,
++                !"direct".equals(p.proxyType));
 +        proxy.setPadding(0, dp(3), 0, 0);
 +        card.addView(proxy);
 +        if (!matches) {
-+            TextView warn = text("⚠ Preset tidak cocok dengan HP ini", 13, AMBER, true);
++            TextView warn = text("⚠ Preset tidak cocok dengan HP ini", 13,
++                    AMBER, true);
 +            warn.setPadding(0, dp(3), 0, 0);
 +            card.addView(warn);
++        }
++        if (!p.notes.isEmpty()) {
++            TextView notesView = text(p.notes, 12, FAINT, false);
++            notesView.setPadding(0, dp(3), 0, 0);
++            card.addView(notesView);
 +        }
 +
 +        LinearLayout row = new LinearLayout(this);
@@ -388,168 +2292,220 @@ index 0000000..a3ac6ac
 +        row.setPadding(0, dp(12), 0, 0);
 +        Button launch = new Button(this);
 +        launch.setText("▶ Launch");
-+        launch.setTextColor(Color.parseColor("#0c1015"));
++        launch.setTextColor(DARK);
 +        launch.setTypeface(Typeface.DEFAULT_BOLD);
-+        GradientDrawable grad = new GradientDrawable(
-+                GradientDrawable.Orientation.LEFT_RIGHT, new int[] {LIME, TEAL});
-+        grad.setCornerRadius(dp(13));
-+        launch.setBackground(grad);
++        launch.setBackground(gradient(13));
 +        launch.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 2f));
 +        launch.setOnClickListener(v -> launch(p));
 +        row.addView(launch);
-+        row.addView(smallButton("Edit", v -> editProfile(p)));
-+        row.addView(smallButton("Duplikat", v -> duplicate(p)));
-+        row.addView(smallButton("Hapus", v -> confirmDelete(p, active)));
++        row.addView(smallButton("Persona", v -> personaScreen(p)));
++        row.addView(smallButton("Edit", v -> editProfileScreen(p)));
++        row.addView(smallButton("⋮", v -> profileMenu(p, active)));
 +        card.addView(row);
 +        return card;
 +    }
 +
-+    private Button smallButton(String label, View.OnClickListener listener) {
-+        Button b = new Button(this);
-+        b.setText(label);
-+        b.setTextColor(TEXT);
-+        b.setBackground(rounded(Color.parseColor("#171f2a"), 13));
-+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
-+        lp.leftMargin = dp(8);
-+        b.setLayoutParams(lp);
-+        b.setOnClickListener(listener);
-+        return b;
-+    }
-+
-+    private EditText field(LinearLayout parent, String hint, String value) {
-+        EditText e = new EditText(this);
-+        e.setHint(hint);
-+        e.setText(value == null ? "" : value);
-+        e.setSingleLine(true);
-+        parent.addView(e);
-+        return e;
-+    }
-+
-+    private void editProfile(LcProfiles.Profile existing) {
-+        boolean isNew = existing == null;
-+        LcProfiles.Profile p = isNew
-+                ? LcProfiles.newProfile(this, "") : existing;
-+        ScrollView scroll = new ScrollView(this);
-+        LinearLayout form = new LinearLayout(this);
-+        form.setOrientation(LinearLayout.VERTICAL);
-+        form.setPadding(dp(20), dp(10), dp(20), dp(10));
-+        scroll.addView(form);
-+
-+        EditText name = field(form, "Nama profil", isNew ? "" : p.name);
-+        EditText tag = field(form, "Tag (mis. FB Farming)", p.tag);
-+
-+        List<LcProfiles.Preset> presets = LcProfiles.matchingPresets(this);
-+        List<String> presetLabels = new ArrayList<>();
-+        int presetIndex = 0;
-+        for (int i = 0; i < presets.size(); i++) {
-+            presetLabels.add(presets.get(i).label);
-+            if (presets.get(i).id.equals(p.presetId)) presetIndex = i;
-+        }
-+        TextView presetLabel = text("Preset perangkat (mengikuti HP ini)", 13, Color.DKGRAY, true);
-+        form.addView(presetLabel);
-+        Spinner presetSpinner = new Spinner(this);
-+        presetSpinner.setAdapter(new ArrayAdapter<>(this,
-+                android.R.layout.simple_spinner_dropdown_item, presetLabels));
-+        presetSpinner.setSelection(presetIndex);
-+        form.addView(presetSpinner);
-+
-+        EditText language = field(form, "Bahasa (mis. id-ID)", p.language);
-+        EditText timezone = field(form, "Timezone (mis. Asia/Jakarta)", p.timezone);
-+
-+        TextView proxyLabel = text("Proxy (opsional)", 13, Color.DKGRAY, true);
-+        form.addView(proxyLabel);
-+        Spinner proxySpinner = new Spinner(this);
-+        proxySpinner.setAdapter(new ArrayAdapter<>(this,
-+                android.R.layout.simple_spinner_dropdown_item, PROXY_LABELS));
-+        int proxyIndex = 0;
-+        for (int i = 0; i < PROXY_TYPES.length; i++) {
-+            if (PROXY_TYPES[i].equals(p.proxyType)) proxyIndex = i;
-+        }
-+        proxySpinner.setSelection(proxyIndex);
-+        form.addView(proxySpinner);
-+        EditText host = field(form, "Host proxy", p.proxyHost);
-+        EditText port = field(form, "Port proxy",
-+                p.proxyPort > 0 ? String.valueOf(p.proxyPort) : "");
-+        port.setInputType(InputType.TYPE_CLASS_NUMBER);
-+        EditText user = field(form, "Username proxy (opsional)", p.proxyUser);
-+
-+        Button testIp = new Button(this);
-+        testIp.setText("Tes IP");
-+        testIp.setOnClickListener(v -> {
-+            LcProfiles.Profile draft = copyOf(p);
-+            applyForm(draft, name, tag, presets, presetSpinner, language,
-+                    timezone, proxySpinner, host, port, user);
-+            testIp(draft);
-+        });
-+        form.addView(testIp);
-+
++    private void profileMenu(LcProfiles.Profile p, boolean active) {
++        String[] items = {
++            "Duplikat", "Proxy & Cookie",
++            p.archived ? "Keluarkan dari arsip" : "Arsipkan", "Hapus"
++        };
 +        new AlertDialog.Builder(this)
-+                .setTitle(isNew ? "Profil Baru" : "Edit Profil")
-+                .setView(scroll)
-+                .setNegativeButton("Batal", null)
-+                .setPositiveButton("Simpan", (dialog, which) -> {
-+                    applyForm(p, name, tag, presets, presetSpinner, language,
-+                            timezone, proxySpinner, host, port, user);
-+                    if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
-+                        Toast.makeText(this,
-+                                "Proxy belum lengkap: isi host dan port, "
-+                                        + "atau pilih Direct.",
-+                                Toast.LENGTH_LONG).show();
-+                        return;
-+                    }
-+                    List<LcProfiles.Profile> list = LcProfiles.load(this);
-+                    boolean replaced = false;
-+                    for (int i = 0; i < list.size(); i++) {
-+                        if (list.get(i).id.equals(p.id)) {
-+                            list.set(i, p);
-+                            replaced = true;
-+                        }
-+                    }
-+                    if (!replaced) list.add(p);
-+                    LcProfiles.save(this, list);
-+                    render();
-+                    if (!isNew && p.id.equals(LcProfiles.activeId(this))) {
-+                        sRestartNeeded = true;
-+                        Toast.makeText(this,
-+                                "Perubahan profil aktif berlaku setelah Launch ulang.",
-+                                Toast.LENGTH_LONG).show();
++                .setTitle(p.name)
++                .setItems(items, (dialog, which) -> {
++                    switch (which) {
++                        case 0: duplicate(p); break;
++                        case 1: proxyCookieScreen(p); break;
++                        case 2:
++                            p.archived = !p.archived;
++                            saveProfile(p);
++                            showTab("profil");
++                            break;
++                        default: confirmDelete(p, active); break;
 +                    }
 +                })
 +                .show();
 +    }
 +
-+    private LcProfiles.Profile copyOf(LcProfiles.Profile p) {
-+        LcProfiles.Profile c = new LcProfiles.Profile();
-+        c.id = p.id;
-+        c.name = p.name;
-+        c.tag = p.tag;
-+        c.created = p.created;
-+        c.seed = p.seed;
-+        c.presetId = p.presetId;
-+        c.language = p.language;
-+        c.timezone = p.timezone;
-+        c.proxyType = p.proxyType;
-+        c.proxyHost = p.proxyHost;
-+        c.proxyPort = p.proxyPort;
-+        c.proxyUser = p.proxyUser;
-+        return c;
++    private void saveProfile(LcProfiles.Profile p) {
++        List<LcProfiles.Profile> list = LcProfiles.load(this);
++        boolean replaced = false;
++        for (int i = 0; i < list.size(); i++) {
++            if (list.get(i).id.equals(p.id)) {
++                list.set(i, p);
++                replaced = true;
++            }
++        }
++        if (!replaced) list.add(p);
++        LcProfiles.save(this, list);
++        if (p.id.equals(LcProfiles.activeId(this))) sRestartNeeded = true;
 +    }
 +
-+    private void applyForm(LcProfiles.Profile p, EditText name, EditText tag,
-+            List<LcProfiles.Preset> presets, Spinner presetSpinner,
-+            EditText language, EditText timezone, Spinner proxySpinner,
-+            EditText host, EditText port, EditText user) {
-+        String n = name.getText().toString().trim();
-+        p.name = n.isEmpty() ? "Profil baru" : n;
-+        p.tag = tag.getText().toString().trim();
-+        int pi = presetSpinner.getSelectedItemPosition();
-+        if (pi >= 0 && pi < presets.size()) p.presetId = presets.get(pi).id;
-+        String lang = language.getText().toString().trim();
-+        if (!lang.isEmpty()) p.language = lang;
-+        String tz = timezone.getText().toString().trim();
-+        if (!tz.isEmpty()) p.timezone = tz;
-+        int xi = proxySpinner.getSelectedItemPosition();
-+        p.proxyType = PROXY_TYPES[Math.max(0, Math.min(xi, PROXY_TYPES.length - 1))];
++    // ---------- layar buat / edit profil ----------
++
++    private Spinner presetSpinner(LinearLayout parent,
++            LcProfiles.Profile p, List<LcProfiles.Preset> presetsOut) {
++        List<LcProfiles.Preset> all = new ArrayList<>();
++        all.add(LcProfiles.hostPreset(this));
++        List<LcProfiles.Preset> matching = new ArrayList<>();
++        List<LcProfiles.Preset> other = new ArrayList<>();
++        for (LcProfiles.Preset preset : LcProfiles.allPresets(this)) {
++            if (LcProfiles.presetMatchesHost(this, preset)) {
++                matching.add(preset);
++            } else {
++                other.add(preset);
++            }
++        }
++        all.addAll(matching);
++        all.addAll(other);
++        presetsOut.addAll(all);
++        List<String> labels = new ArrayList<>();
++        int selected = 0;
++        for (int i = 0; i < all.size(); i++) {
++            LcProfiles.Preset preset = all.get(i);
++            boolean ok = LcProfiles.presetMatchesHost(this, preset);
++            labels.add((ok ? "✓ " : "⚠ ") + preset.label + " · "
++                    + preset.width + "×" + preset.height + " · "
++                    + preset.soc);
++            if (preset.id.equals(p.presetId)) selected = i;
++        }
++        TextView label = text("Preset perangkat (" + all.size()
++                + " model, ✓ cocok dengan HP ini)", 12, MUTED, true);
++        label.setPadding(0, dp(14), 0, dp(6));
++        parent.addView(label);
++        Spinner spinner = new Spinner(this);
++        spinner.setAdapter(new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_dropdown_item, labels));
++        spinner.setSelection(selected);
++        spinner.setBackground(rounded(CARD2, 12));
++        parent.addView(spinner);
++        return spinner;
++    }
++
++    private void editProfileScreen(LcProfiles.Profile existing) {
++        boolean isNew = existing == null;
++        LcProfiles.Profile p = isNew
++                ? LcProfiles.newProfile(this, "") : existing.copy();
++        mBackAction = () -> showTab("profil");
++        showScreen(() -> {
++            mContent.addView(text(isNew ? "Buat Profil Baru" : "Edit Profil",
++                    24, TEXT, true));
++            EditText name = field(mContent, "Nama profil", "mis. FB Farming 1",
++                    isNew ? "" : p.name);
++            EditText tag = field(mContent, "Tag", "mis. FB Farming", p.tag);
++            EditText notes = field(mContent, "Catatan", "catatan bebas",
++                    p.notes);
++            List<LcProfiles.Preset> presets = new ArrayList<>();
++            Spinner presetSpinner = presetSpinner(mContent, p, presets);
++            EditText language = field(mContent, "Bahasa", "id-ID", p.language);
++            EditText timezone = field(mContent, "Timezone", "Asia/Jakarta",
++                    p.timezone);
++            Switch geo = toggleRow(mContent, "Geolocation mengikuti proxy",
++                    "Lokasi persona mengikuti IP proxy", p.geoFollowProxy);
++            mContent.addView(section("Proxy (opsional)"));
++            Spinner proxySpinner = proxyTypeSpinner(mContent, p);
++            EditText host = field(mContent, "Host proxy", "1.2.3.4", p.proxyHost);
++            EditText port = field(mContent, "Port proxy", "8080",
++                    p.proxyPort > 0 ? String.valueOf(p.proxyPort) : "");
++            port.setInputType(InputType.TYPE_CLASS_NUMBER);
++            EditText user = field(mContent, "Username proxy (opsional)", "",
++                    p.proxyUser);
++            EditText pass = field(mContent, "Password proxy (opsional)", "",
++                    p.proxyPass);
++            pass.setInputType(InputType.TYPE_CLASS_TEXT
++                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++
++            Runnable apply = () -> {
++                String n = name.getText().toString().trim();
++                p.name = n.isEmpty() ? "Profil baru" : n;
++                p.tag = tag.getText().toString().trim();
++                p.notes = notes.getText().toString().trim();
++                int pi = presetSpinner.getSelectedItemPosition();
++                if (pi >= 0 && pi < presets.size()) {
++                    p.presetId = presets.get(pi).id;
++                }
++                String lang = language.getText().toString().trim();
++                if (!lang.isEmpty()) p.language = lang;
++                String tz = timezone.getText().toString().trim();
++                if (!tz.isEmpty()) p.timezone = tz;
++                p.geoFollowProxy = geo.isChecked();
++                applyProxyForm(p, proxySpinner, host, port, user, pass);
++            };
++
++            Button test = ghostButton("Tes IP", v -> {
++                apply.run();
++                testIp(p);
++            });
++            LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams)
++                    test.getLayoutParams();
++            tlp.topMargin = dp(16);
++            mContent.addView(test);
++
++            Button save = primaryButton(isNew ? "Buat & Launch" : "Simpan",
++                    v -> {
++                        apply.run();
++                        if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
++                            toast("Proxy belum lengkap: isi host dan port, "
++                                    + "atau pilih Direct.");
++                            return;
++                        }
++                        saveProfile(p);
++                        if (isNew) {
++                            launch(p);
++                        } else {
++                            toast("Profil disimpan. Perubahan profil aktif "
++                                    + "berlaku setelah Launch ulang.");
++                            showTab("profil");
++                        }
++                    });
++            LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams)
++                    save.getLayoutParams();
++            slp.topMargin = dp(12);
++            mContent.addView(save);
++            if (isNew) {
++                Button saveOnly = ghostButton("Simpan Saja", v -> {
++                    apply.run();
++                    if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
++                        toast("Proxy belum lengkap: isi host dan port, "
++                                + "atau pilih Direct.");
++                        return;
++                    }
++                    saveProfile(p);
++                    showTab("profil");
++                });
++                LinearLayout.LayoutParams olp = (LinearLayout.LayoutParams)
++                        saveOnly.getLayoutParams();
++                olp.topMargin = dp(10);
++                mContent.addView(saveOnly);
++            }
++            Button back = ghostButton("Kembali", v -> showTab("profil"));
++            LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams)
++                    back.getLayoutParams();
++            blp.topMargin = dp(10);
++            mContent.addView(back);
++        });
++    }
++
++    private Spinner proxyTypeSpinner(LinearLayout parent,
++            LcProfiles.Profile p) {
++        Spinner spinner = new Spinner(this);
++        spinner.setAdapter(new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_dropdown_item, PROXY_LABELS));
++        int index = 0;
++        for (int i = 0; i < PROXY_TYPES.length; i++) {
++            if (PROXY_TYPES[i].equals(p.proxyType)) index = i;
++        }
++        spinner.setSelection(index);
++        spinner.setBackground(rounded(CARD2, 12));
++        parent.addView(spinner);
++        return spinner;
++    }
++
++    private void applyProxyForm(LcProfiles.Profile p, Spinner spinner,
++            EditText host, EditText port, EditText user, EditText pass) {
++        int xi = spinner.getSelectedItemPosition();
++        p.proxyType = PROXY_TYPES[Math.max(0,
++                Math.min(xi, PROXY_TYPES.length - 1))];
 +        p.proxyHost = host.getText().toString().trim();
 +        try {
 +            p.proxyPort = Integer.parseInt(port.getText().toString().trim());
@@ -557,18 +2513,644 @@ index 0000000..a3ac6ac
 +            p.proxyPort = 0;
 +        }
 +        p.proxyUser = user.getText().toString().trim();
++        p.proxyPass = pass.getText().toString();
 +    }
++
++    // ---------- layar editor persona ----------
++
++    private void personaScreen(LcProfiles.Profile existing) {
++        LcProfiles.Profile p = existing.copy();
++        mBackAction = () -> showTab("profil");
++        showScreen(() -> {
++            mContent.addView(text("Editor Persona", 24, TEXT, true));
++            mContent.addView(text(p.name, 14, MUTED, false));
++            List<String> notes = new ArrayList<>();
++            int score = LcProfiles.consistencyScore(this, p, notes);
++            LinearLayout scoreCard = cardBox();
++            scoreCard.setOrientation(LinearLayout.HORIZONTAL);
++            scoreCard.setGravity(Gravity.CENTER_VERTICAL);
++            TextView ring = text(String.valueOf(score), 30,
++                    score >= 80 ? GREEN : (score >= 50 ? AMBER : RED), true);
++            ring.setGravity(Gravity.CENTER);
++            ring.setBackground(rounded(CARD2, 40));
++            ring.setLayoutParams(new LinearLayout.LayoutParams(dp(80), dp(80)));
++            scoreCard.addView(ring);
++            LinearLayout scoreTexts = new LinearLayout(this);
++            scoreTexts.setOrientation(LinearLayout.VERTICAL);
++            scoreTexts.setPadding(dp(14), 0, 0, 0);
++            scoreTexts.addView(text("Skor konsistensi persona", 15, TEXT, true));
++            if (notes.isEmpty()) {
++                scoreTexts.addView(text("Semua sinyal koheren.", 12, MUTED,
++                        false));
++            }
++            for (String note : notes) {
++                scoreTexts.addView(text("• " + note, 12, AMBER, false));
++            }
++            scoreCard.addView(scoreTexts);
++            mContent.addView(scoreCard);
++
++            List<LcProfiles.Preset> presets = new ArrayList<>();
++            Spinner presetSpinner = presetSpinner(mContent, p, presets);
++            LcProfiles.Preset preset = LcProfiles.presetById(this, p.presetId);
++            LinearLayout identity = cardBox();
++            identity.addView(text("Identitas browser", 15, TEXT, true));
++            identity.addView(text("Perangkat: " + preset.label + " ("
++                    + preset.model + ")", 13, MUTED, false));
++            identity.addView(text("Chipset/GPU: " + preset.soc + " · "
++                    + preset.gpu, 13, MUTED, false));
++            identity.addView(text("Layar: " + preset.width + "×"
++                    + preset.height + " · " + preset.densityDpi + "dpi · "
++                    + preset.cores + " core · RAM "
++                    + preset.deviceMemoryGb + "GB", 13, MUTED, false));
++            identity.addView(text("User-Agent: " + preset.userAgent, 11,
++                    FAINT, false));
++            identity.addView(text("Client Hints model: " + preset.model
++                    + " · Android " + preset.androidVersion, 12, MUTED,
++                    false));
++            mContent.addView(identity);
++
++            EditText language = field(mContent, "Bahasa", "id-ID", p.language);
++            EditText timezone = field(mContent, "Timezone", "Asia/Jakarta",
++                    p.timezone);
++            mContent.addView(section("Fingerprint engine"));
++            Switch canvas = toggleRow(mContent, "Canvas & rect noise",
++                    "Noise deterministik dari seed", p.canvasNoise);
++            Switch audio = toggleRow(mContent, "AudioContext noise",
++                    "Noise deterministik dari seed", p.audioNoise);
++            Switch webrtc = toggleRow(mContent, "WebRTC guard",
++                    "IP asli tidak bocor lewat WebRTC", p.webrtcGuard);
++            Switch geo = toggleRow(mContent, "Geolocation mengikuti proxy",
++                    "", p.geoFollowProxy);
++            mContent.addView(text("Toggle tersimpan di persona.json dan "
++                    + "diterapkan patch engine tahap berikutnya.", 11, FAINT,
++                    false));
++
++            EditText seed = field(mContent, "Seed", "32 hex", p.seed);
++            Button reroll = ghostButton("Acak Ulang Seed", v ->
++                    seed.setText(LcProfiles.newSeed()));
++            mContent.addView(reroll);
++
++            Button save = primaryButton("Simpan Persona", v -> {
++                int pi = presetSpinner.getSelectedItemPosition();
++                if (pi >= 0 && pi < presets.size()) {
++                    p.presetId = presets.get(pi).id;
++                }
++                String lang = language.getText().toString().trim();
++                if (!lang.isEmpty()) p.language = lang;
++                String tz = timezone.getText().toString().trim();
++                if (!tz.isEmpty()) p.timezone = tz;
++                p.canvasNoise = canvas.isChecked();
++                p.audioNoise = audio.isChecked();
++                p.webrtcGuard = webrtc.isChecked();
++                p.geoFollowProxy = geo.isChecked();
++                String s = seed.getText().toString().trim();
++                if (s.matches("[0-9a-fA-F]{32}")) {
++                    p.seed = s.toLowerCase(Locale.ROOT);
++                }
++                saveProfile(p);
++                toast("Persona disimpan.");
++                personaScreen(p);
++            });
++            LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams)
++                    save.getLayoutParams();
++            slp.topMargin = dp(16);
++            mContent.addView(save);
++            Button back = ghostButton("Kembali", v -> showTab("profil"));
++            LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams)
++                    back.getLayoutParams();
++            blp.topMargin = dp(10);
++            mContent.addView(back);
++        });
++    }
++
++    // ---------- tab Proxy + layar proxy/cookie ----------
++
++    private void renderProxyTab() {
++        mContent.addView(text("Proxy", 24, TEXT, true));
++        mContent.addView(text("Proxy tidak wajib. Direct berarti tanpa "
++                + "proxy, VPN eksternal tetap jalan.", 13, MUTED, false));
++        String activeId = LcProfiles.activeId(this);
++        for (LcProfiles.Profile p : LcProfiles.load(this)) {
++            LinearLayout card = cardBox();
++            card.addView(text(p.name
++                    + (p.id.equals(activeId) ? " ●" : ""), 16, TEXT, true));
++            int color = "direct".equals(p.proxyType) ? MUTED
++                    : (p.hasProxy() ? TEAL : AMBER);
++            card.addView(text(p.proxyLabel(), 13, color, false));
++            LinearLayout row = new LinearLayout(this);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setPadding(0, dp(10), 0, 0);
++            Button test = smallButton("Tes IP", v -> testIp(p));
++            test.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1f));
++            row.addView(test);
++            row.addView(smallButton("Atur", v -> proxyCookieScreen(p)));
++            card.addView(row);
++            mContent.addView(card);
++        }
++    }
++
++    private void proxyCookieScreen(LcProfiles.Profile existing) {
++        LcProfiles.Profile p = existing.copy();
++        mBackAction = () -> showTab("proxy");
++        showScreen(() -> {
++            mContent.addView(text("Proxy & Cookie", 24, TEXT, true));
++            mContent.addView(text(p.name, 14, MUTED, false));
++            mContent.addView(section("Proxy (opsional)"));
++            Spinner proxySpinner = proxyTypeSpinner(mContent, p);
++            EditText host = field(mContent, "Host", "1.2.3.4", p.proxyHost);
++            EditText port = field(mContent, "Port", "8080",
++                    p.proxyPort > 0 ? String.valueOf(p.proxyPort) : "");
++            port.setInputType(InputType.TYPE_CLASS_NUMBER);
++            EditText user = field(mContent, "Username (opsional)", "",
++                    p.proxyUser);
++            EditText pass = field(mContent, "Password (opsional)", "",
++                    p.proxyPass);
++            pass.setInputType(InputType.TYPE_CLASS_TEXT
++                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++            Button test = ghostButton("Tes IP", v -> {
++                applyProxyForm(p, proxySpinner, host, port, user, pass);
++                testIp(p);
++            });
++            LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams)
++                    test.getLayoutParams();
++            tlp.topMargin = dp(16);
++            mContent.addView(test);
++            Button save = primaryButton("Simpan Proxy", v -> {
++                applyProxyForm(p, proxySpinner, host, port, user, pass);
++                if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
++                    toast("Proxy belum lengkap: isi host dan port, "
++                            + "atau pilih Direct.");
++                    return;
++                }
++                saveProfile(p);
++                toast("Proxy disimpan.");
++                showTab("proxy");
++            });
++            LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams)
++                    save.getLayoutParams();
++            slp.topMargin = dp(12);
++            mContent.addView(save);
++
++            mContent.addView(section("Cookie profil"));
++            File cookieFile = cookieFile(p);
++            int count = countCookies(cookieFile);
++            mContent.addView(text(count > 0
++                    ? count + " cookie tersimpan untuk profil ini."
++                    : "Belum ada cookie tersimpan untuk profil ini.",
++                    13, MUTED, false));
++            mContent.addView(text("File cookie tersimpan per profil; "
++                    + "injeksi ke cookie store engine tahap berikutnya.",
++                    11, FAINT, false));
++            LinearLayout row1 = new LinearLayout(this);
++            row1.setOrientation(LinearLayout.HORIZONTAL);
++            row1.setPadding(0, dp(10), 0, 0);
++            Button importJson = smallButton("Import JSON",
++                    v -> pickCookieFile(p, false, true));
++            importJson.setLayoutParams(
++                    new LinearLayout.LayoutParams(0, dp(46), 1f));
++            row1.addView(importJson);
++            row1.addView(smallButton("Import Netscape",
++                    v -> pickCookieFile(p, true, true)));
++            mContent.addView(row1);
++            LinearLayout row2 = new LinearLayout(this);
++            row2.setOrientation(LinearLayout.HORIZONTAL);
++            row2.setPadding(0, dp(8), 0, 0);
++            Button exportJson = smallButton("Export JSON",
++                    v -> pickCookieFile(p, false, false));
++            exportJson.setLayoutParams(
++                    new LinearLayout.LayoutParams(0, dp(46), 1f));
++            row2.addView(exportJson);
++            row2.addView(smallButton("Export Netscape",
++                    v -> pickCookieFile(p, true, false)));
++            mContent.addView(row2);
++
++            mContent.addView(section("Data profil"));
++            Button wipe = ghostButton("Hapus Data Profil Ini", v -> {
++                    if (p.id.equals(LcProfiles.activeId(this))) {
++                        toast("Profil aktif tidak bisa dihapus datanya "
++                                + "saat dipakai. Launch profil lain dulu.");
++                        return;
++                    }
++                    new AlertDialog.Builder(this)
++                            .setTitle("Hapus data profil?")
++                            .setMessage("Cookie, storage dan history profil \""
++                                    + p.name + "\" dihapus. Profilnya tetap "
++                                    + "ada. Profil aktif: berlaku setelah "
++                                    + "restart proses.")
++                            .setNegativeButton("Batal", null)
++                            .setPositiveButton("Hapus", (d, w) -> {
++                                new Thread(() -> LcProfiles
++                                        .deleteProfileData(this, p.id))
++                                        .start();
++                                sRestartNeeded = true;
++                                toast("Data profil dihapus.");
++                            })
++                            .show();
++            });
++            wipe.setTextColor(RED);
++            mContent.addView(wipe);
++            Button back = ghostButton("Kembali", v -> showTab("proxy"));
++            LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams)
++                    back.getLayoutParams();
++            blp.topMargin = dp(10);
++            mContent.addView(back);
++        });
++    }
++
++    private File cookieFile(LcProfiles.Profile p) {
++        return new File(LcProfiles.profileFilesDir(this, p.id), "cookies.json");
++    }
++
++    private int countCookies(File f) {
++        String text = LcProfiles.readFile(f);
++        if (text.isEmpty()) return 0;
++        try {
++            return new JSONArray(text).length();
++        } catch (Exception e) {
++            return 0;
++        }
++    }
++
++    private void pickCookieFile(LcProfiles.Profile p, boolean netscape,
++            boolean importFile) {
++        mCookieProfile = p;
++        mCookieNetscape = netscape;
++        Intent intent = new Intent(importFile
++                ? Intent.ACTION_OPEN_DOCUMENT
++                : Intent.ACTION_CREATE_DOCUMENT);
++        intent.addCategory(Intent.CATEGORY_OPENABLE);
++        intent.setType(netscape ? "text/plain" : "application/json");
++        if (!importFile) {
++            intent.putExtra(Intent.EXTRA_TITLE,
++                    p.name.replaceAll("[^A-Za-z0-9_-]", "_")
++                            + (netscape ? "-cookies.txt" : "-cookies.json"));
++        }
++        try {
++            startActivityForResult(intent,
++                    importFile ? REQ_IMPORT_COOKIE : REQ_EXPORT_COOKIE);
++        } catch (Exception e) {
++            toast("Tidak ada aplikasi file manager: " + e.getMessage());
++        }
++    }
++
++    /** Parse Netscape cookie text into the stored JSON array. */
++    private JSONArray parseNetscape(String text) throws Exception {
++        JSONArray out = new JSONArray();
++        for (String line : text.split("\n")) {
++            String trimmed = line.trim();
++            if (trimmed.isEmpty()) continue;
++            boolean httpOnly = false;
++            if (trimmed.startsWith("#HttpOnly_")) {
++                httpOnly = true;
++                trimmed = trimmed.substring("#HttpOnly_".length());
++            } else if (trimmed.startsWith("#")) {
++                continue;
++            }
++            String[] parts = trimmed.split("\t", -1);
++            if (parts.length < 7) continue;
++            JSONObject c = new JSONObject();
++            c.put("domain", parts[0]);
++            c.put("path", parts[2]);
++            c.put("secure", "TRUE".equalsIgnoreCase(parts[3]));
++            c.put("expirationDate", parseLong(parts[4]));
++            c.put("name", parts[5]);
++            c.put("value", parts[6]);
++            c.put("httpOnly", httpOnly);
++            out.put(c);
++        }
++        return out;
++    }
++
++    private long parseLong(String s) {
++        try {
++            return Long.parseLong(s.trim());
++        } catch (Exception e) {
++            return 0;
++        }
++    }
++
++    private String toNetscape(JSONArray cookies) throws Exception {
++        StringBuilder sb = new StringBuilder("# Netscape HTTP Cookie File\n");
++        for (int i = 0; i < cookies.length(); i++) {
++            JSONObject c = cookies.getJSONObject(i);
++            String domain = c.optString("domain", "");
++            if (c.optBoolean("httpOnly", false)) {
++                sb.append("#HttpOnly_");
++            }
++            sb.append(domain).append('\t')
++                    .append(domain.startsWith(".") ? "TRUE" : "FALSE")
++                    .append('\t').append(c.optString("path", "/"))
++                    .append('\t')
++                    .append(c.optBoolean("secure", false) ? "TRUE" : "FALSE")
++                    .append('\t')
++                    .append(c.optLong("expirationDate", 0))
++                    .append('\t').append(c.optString("name", ""))
++                    .append('\t').append(c.optString("value", ""))
++                    .append('\n');
++        }
++        return sb.toString();
++    }
++
++    // ---------- tab Scenario ----------
++
++    private void renderScenarioTab() {
++        mContent.addView(text("Scenario", 24, TEXT, true));
++        mContent.addView(text("Rangkaian aksi per profil: buka URL, klik, "
++                + "ketik, scroll, tunggu. Satu aksi per baris.", 13, MUTED,
++                false));
++        JSONArray scenarios = LcProfiles.loadArray(this, "scenarios.json");
++        if (scenarios.length() == 0) {
++            TextView empty = text("Belum ada scenario.", 14, MUTED, false);
++            empty.setPadding(0, dp(18), 0, 0);
++            mContent.addView(empty);
++        }
++        for (int i = 0; i < scenarios.length(); i++) {
++            JSONObject s = scenarios.optJSONObject(i);
++            if (s == null) continue;
++            int index = i;
++            LinearLayout card = cardBox();
++            card.addView(text(s.optString("name", "Scenario"), 16, TEXT, true));
++            String profileId = s.optString("profileId", "");
++            String profileName = profileId;
++            for (LcProfiles.Profile p : LcProfiles.load(this)) {
++                if (p.id.equals(profileId)) profileName = p.name;
++            }
++            String steps = s.optString("steps", "");
++            int stepCount = steps.isEmpty() ? 0 : steps.split("\n").length;
++            card.addView(text("Profil: " + profileName + " · " + stepCount
++                    + " langkah", 13, MUTED, false));
++            LinearLayout row = new LinearLayout(this);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setPadding(0, dp(10), 0, 0);
++            Button run = smallButton("Jalankan", v -> runScenario(s));
++            run.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1f));
++            row.addView(run);
++            row.addView(smallButton("Edit", v -> editScenario(index)));
++            row.addView(smallButton("Hapus", v -> {
++                JSONArray arr = LcProfiles.loadArray(this, "scenarios.json");
++                arr.remove(index);
++                LcProfiles.saveArray(this, "scenarios.json", arr);
++                showTab("scenario");
++            }));
++            card.addView(row);
++            mContent.addView(card);
++        }
++        Button add = primaryButton("+  Scenario Baru", v -> editScenario(-1));
++        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)
++                add.getLayoutParams();
++        lp.topMargin = dp(18);
++        mContent.addView(add);
++    }
++
++    private void editScenario(int index) {
++        JSONArray scenarios = LcProfiles.loadArray(this, "scenarios.json");
++        JSONObject existing = index >= 0
++                ? scenarios.optJSONObject(index) : null;
++        List<LcProfiles.Profile> profiles = LcProfiles.load(this);
++        mBackAction = () -> showTab("scenario");
++        showScreen(() -> {
++            mContent.addView(text(index >= 0 ? "Edit Scenario"
++                    : "Scenario Baru", 24, TEXT, true));
++            EditText name = field(mContent, "Nama scenario",
++                    "mis. Warming FB 10 menit",
++                    existing != null ? existing.optString("name", "") : "");
++            TextView profileLabel = text("Profil", 12, MUTED, true);
++            profileLabel.setPadding(0, dp(14), 0, dp(6));
++            mContent.addView(profileLabel);
++            List<String> profileNames = new ArrayList<>();
++            int selected = 0;
++            for (int i = 0; i < profiles.size(); i++) {
++                profileNames.add(profiles.get(i).name);
++                if (existing != null && profiles.get(i).id.equals(
++                        existing.optString("profileId", ""))) {
++                    selected = i;
++                }
++            }
++            Spinner profileSpinner = new Spinner(this);
++            profileSpinner.setAdapter(new ArrayAdapter<>(this,
++                    android.R.layout.simple_spinner_dropdown_item,
++                    profileNames));
++            profileSpinner.setSelection(selected);
++            profileSpinner.setBackground(rounded(CARD2, 12));
++            mContent.addView(profileSpinner);
++            EditText steps = field(mContent, "Langkah (satu per baris)",
++                    "buka https://facebook.com", "");
++            steps.setSingleLine(false);
++            steps.setMinLines(6);
++            steps.setGravity(Gravity.TOP);
++            steps.setText(existing != null
++                    ? existing.optString("steps", "")
++                    : "buka https://example.com\ntunggu 3\nscroll bawah\n"
++                            + "tunggu 2");
++            mContent.addView(text("Format: buka <url> · klik <teks> · "
++                    + "ketik <teks> · scroll bawah/atas · tunggu <detik>",
++                    11, FAINT, false));
++            Button save = primaryButton("Simpan Scenario", v -> {
++                try {
++                    JSONObject s = new JSONObject();
++                    String n = name.getText().toString().trim();
++                    s.put("name", n.isEmpty() ? "Scenario" : n);
++                    int pi = profileSpinner.getSelectedItemPosition();
++                    if (pi >= 0 && pi < profiles.size()) {
++                        s.put("profileId", profiles.get(pi).id);
++                    }
++                    s.put("steps", steps.getText().toString());
++                    JSONArray arr = LcProfiles.loadArray(this,
++                            "scenarios.json");
++                    if (index >= 0 && index < arr.length()) {
++                        arr.put(index, s);
++                    } else {
++                        arr.put(s);
++                    }
++                    LcProfiles.saveArray(this, "scenarios.json", arr);
++                    showTab("scenario");
++                } catch (Exception e) {
++                    LcProfiles.logCrash(this, "save scenario", e);
++                    toast("Gagal menyimpan scenario.");
++                }
++            });
++            LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams)
++                    save.getLayoutParams();
++            slp.topMargin = dp(16);
++            mContent.addView(save);
++            Button back = ghostButton("Kembali", v -> showTab("scenario"));
++            LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams)
++                    back.getLayoutParams();
++            blp.topMargin = dp(10);
++            mContent.addView(back);
++        });
++    }
++
++    private void runScenario(JSONObject scenario) {
++        String profileId = scenario.optString("profileId", "");
++        LcProfiles.Profile target = null;
++        for (LcProfiles.Profile p : LcProfiles.load(this)) {
++            if (p.id.equals(profileId)) target = p;
++        }
++        String steps = scenario.optString("steps", "");
++        String firstUrl = null;
++        for (String line : steps.split("\n")) {
++            String trimmed = line.trim();
++            if (trimmed.toLowerCase(Locale.ROOT).startsWith("buka ")) {
++                firstUrl = trimmed.substring(5).trim();
++                break;
++            }
++        }
++        if (target == null) {
++            toast("Profil scenario tidak ditemukan.");
++            return;
++        }
++        toast("Scenario \"" + scenario.optString("name", "") + "\" dimulai"
++                + (firstUrl != null ? ": " + firstUrl : ""));
++        launch(target, firstUrl);
++    }
++
++    // ---------- tab Akun / pengaturan ----------
++
++    private void renderAccountTab() {
++        JSONObject settings = LcProfiles.loadSettings(this);
++        mContent.addView(text("Akun & Pengaturan", 24, TEXT, true));
++        LinearLayout account = cardBox();
++        account.addView(text(settings.optString("accountName", "Akun lokal"),
++                17, TEXT, true));
++        account.addView(text("Paket: Lokal · "
++                + LcProfiles.load(this).size() + " profil · "
++                + LcProfiles.allPresets(this).size() + " preset perangkat",
++                13, MUTED, false));
++        account.addView(text("Engine: Chromium 159.0.8154.112 · "
++                + "package id.lifechanger.browser", 12, FAINT, false));
++        mContent.addView(account);
++        EditText accountName = field(mContent, "Nama akun lokal", "Nama",
++                settings.optString("accountName", ""));
++        Button saveName = ghostButton("Simpan Nama Akun", v -> {
++            try {
++                JSONObject s = LcProfiles.loadSettings(this);
++                s.put("accountName", accountName.getText().toString().trim());
++                LcProfiles.saveSettings(this, s);
++                showTab("akun");
++            } catch (Exception e) {
++                toast("Gagal menyimpan.");
++            }
++        });
++        mContent.addView(saveName);
++
++        mContent.addView(section("Backup"));
++        Button exportBackup = ghostButton("Export Backup (JSON)", v -> {
++            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
++            intent.addCategory(Intent.CATEGORY_OPENABLE);
++            intent.setType("application/json");
++            intent.putExtra(Intent.EXTRA_TITLE, "lifechanger-backup.json");
++            try {
++                startActivityForResult(intent, REQ_EXPORT_BACKUP);
++            } catch (Exception e) {
++                toast("Tidak ada aplikasi file manager.");
++            }
++        });
++        mContent.addView(exportBackup);
++        Button importBackup = ghostButton("Import Backup", v -> {
++            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++            intent.addCategory(Intent.CATEGORY_OPENABLE);
++            intent.setType("application/json");
++            try {
++                startActivityForResult(intent, REQ_IMPORT_BACKUP);
++            } catch (Exception e) {
++                toast("Tidak ada aplikasi file manager.");
++            }
++        });
++        LinearLayout.LayoutParams ilp = (LinearLayout.LayoutParams)
++                importBackup.getLayoutParams();
++        ilp.topMargin = dp(10);
++        mContent.addView(importBackup);
++
++        mContent.addView(section("Kunci aplikasi"));
++        boolean hasPin = !settings.optString("pinHash", "").isEmpty();
++        mContent.addView(text(hasPin
++                ? "PIN aktif. Manager meminta PIN saat dibuka."
++                : "PIN belum diatur.", 13, MUTED, false));
++        EditText pin = field(mContent, hasPin ? "PIN baru" : "Atur PIN",
++                "PIN angka", "");
++        pin.setInputType(InputType.TYPE_CLASS_NUMBER
++                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
++        Button savePin = ghostButton(hasPin ? "Ganti PIN" : "Aktifkan PIN",
++                v -> {
++                    String value = pin.getText().toString().trim();
++                    if (value.length() < 4) {
++                        toast("PIN minimal 4 angka.");
++                        return;
++                    }
++                    try {
++                        JSONObject s = LcProfiles.loadSettings(this);
++                        s.put("pinHash", LcProfiles.hashPin(value));
++                        LcProfiles.saveSettings(this, s);
++                        sUnlocked = true;
++                        toast("PIN disimpan.");
++                        showTab("akun");
++                    } catch (Exception e) {
++                        toast("Gagal menyimpan PIN.");
++                    }
++                });
++        mContent.addView(savePin);
++        if (hasPin) {
++            Button removePin = ghostButton("Hapus PIN", v -> {
++                try {
++                    JSONObject s = LcProfiles.loadSettings(this);
++                    s.remove("pinHash");
++                    LcProfiles.saveSettings(this, s);
++                    showTab("akun");
++                } catch (Exception ignored) {
++                }
++            });
++            LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams)
++                    removePin.getLayoutParams();
++            rlp.topMargin = dp(10);
++            mContent.addView(removePin);
++        }
++
++        mContent.addView(section("Diagnostik"));
++        File crashLog = new File(LcProfiles.dir(this), "crash.log");
++        String crashText = LcProfiles.readFile(crashLog);
++        mContent.addView(text(crashText.isEmpty()
++                ? "Tidak ada crash tercatat."
++                : "crash.log: " + crashText.length() + " byte di "
++                        + crashLog.getAbsolutePath(), 12, MUTED, false));
++        if (!crashText.isEmpty()) {
++            Button view = ghostButton("Lihat Crash Log", v -> {
++                String tail = crashText.length() > 6000
++                        ? crashText.substring(crashText.length() - 6000)
++                        : crashText;
++                new AlertDialog.Builder(this)
++                        .setTitle("crash.log")
++                        .setMessage(tail)
++                        .setPositiveButton("OK", null)
++                        .show();
++            });
++            mContent.addView(view);
++            Button clear = ghostButton("Bersihkan Crash Log", v -> {
++                LcProfiles.writeFile(crashLog, "");
++                showTab("akun");
++            });
++            LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams)
++                    clear.getLayoutParams();
++            clp.topMargin = dp(10);
++            mContent.addView(clear);
++        }
++        mContent.addView(section("Tentang"));
++        mContent.addView(text("Life Changer · browser antidetect Android. "
++                + "Preset mengikuti HP ini; proxy opsional, Direct dan VPN "
++                + "eksternal didukung.", 13, MUTED, false));
++    }
++
++    // ---------- aksi profil ----------
 +
 +    private void duplicate(LcProfiles.Profile p) {
 +        if (p.id.equals(LcProfiles.activeId(this))) {
-+            Toast.makeText(this,
-+                    "Profil aktif tidak bisa diduplikat saat dipakai. "
-+                            + "Launch profil lain dulu.",
-+                    Toast.LENGTH_LONG).show();
++            toast("Profil aktif tidak bisa diduplikat saat dipakai. "
++                    + "Launch profil lain dulu.");
 +            return;
 +        }
-+        LcProfiles.Profile copy = copyOf(p);
-+        LcProfiles.Profile fresh = LcProfiles.newProfile(this, p.name + " salinan");
++        LcProfiles.Profile copy = p.copy();
++        LcProfiles.Profile fresh =
++                LcProfiles.newProfile(this, p.name + " salinan");
 +        copy.id = fresh.id;
 +        copy.seed = fresh.seed;
 +        copy.created = System.currentTimeMillis();
@@ -579,17 +3161,15 @@ index 0000000..a3ac6ac
 +                List<LcProfiles.Profile> list = LcProfiles.load(this);
 +                list.add(copy);
 +                LcProfiles.save(this, list);
-+                render();
-+                Toast.makeText(this, "Profil diduplikat.", Toast.LENGTH_SHORT).show();
++                showTab("profil");
++                toast("Profil diduplikat.");
 +            });
 +        }).start();
 +    }
 +
 +    private void confirmDelete(LcProfiles.Profile p, boolean active) {
 +        if (active) {
-+            Toast.makeText(this,
-+                    "Profil aktif tidak bisa dihapus. Launch profil lain dulu.",
-+                    Toast.LENGTH_LONG).show();
++            toast("Profil aktif tidak bisa dihapus. Launch profil lain dulu.");
 +            return;
 +        }
 +        new AlertDialog.Builder(this)
@@ -601,25 +3181,24 @@ index 0000000..a3ac6ac
 +                    List<LcProfiles.Profile> list = LcProfiles.load(this);
 +                    list.removeIf(x -> x.id.equals(p.id));
 +                    if (list.isEmpty()) {
-+                        Toast.makeText(this,
-+                                "Minimal satu profil harus ada.",
-+                                Toast.LENGTH_LONG).show();
++                        toast("Minimal satu profil harus ada.");
 +                        return;
 +                    }
 +                    LcProfiles.save(this, list);
-+                    new Thread(() -> LcProfiles.deleteProfileData(this, p.id)).start();
-+                    render();
++                    new Thread(() -> LcProfiles.deleteProfileData(this, p.id))
++                            .start();
++                    showTab("profil");
 +                })
 +                .show();
 +    }
 +
 +    private void testIp(LcProfiles.Profile p) {
-+        Toast.makeText(this, "Mengetes IP…", Toast.LENGTH_SHORT).show();
++        toast("Mengetes IP…");
 +        new Thread(() -> {
 +            String result;
 +            HttpURLConnection conn = null;
 +            try {
-+                URL url = new URL("https://api.ipify.org");
++                URL url = new URL("https://ipapi.co/json/");
 +                if (p.hasProxy()) {
 +                    Proxy.Type type = "socks5".equals(p.proxyType)
 +                            ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
@@ -627,70 +3206,193 @@ index 0000000..a3ac6ac
 +                            new InetSocketAddress(p.proxyHost, p.proxyPort));
 +                    conn = (HttpURLConnection) url.openConnection(proxy);
 +                } else {
-+                    // Direct: no proxy object, system routing applies,
-+                    // including an external VPN if one is active.
 +                    conn = (HttpURLConnection) url.openConnection();
 +                }
 +                conn.setConnectTimeout(10000);
 +                conn.setReadTimeout(10000);
 +                long start = System.currentTimeMillis();
++                StringBuilder body = new StringBuilder();
 +                try (BufferedReader reader = new BufferedReader(
 +                        new InputStreamReader(conn.getInputStream(),
 +                                StandardCharsets.UTF_8))) {
-+                    String ip = reader.readLine();
-+                    long ms = System.currentTimeMillis() - start;
-+                    result = "IP: " + ip + " · " + ms + " ms · " + p.proxyLabel();
++                    String line;
++                    while ((line = reader.readLine()) != null) {
++                        body.append(line);
++                    }
 +                }
++                long ms = System.currentTimeMillis() - start;
++                JSONObject json = new JSONObject(body.toString());
++                result = "IP: " + json.optString("ip", "?")
++                        + "\nKota: " + json.optString("city", "?") + ", "
++                        + json.optString("country_name", "?")
++                        + "\nISP: " + json.optString("org", "?")
++                        + "\nTimezone IP: "
++                        + json.optString("timezone", "?")
++                        + "\nTimezone profil: " + p.timezone
++                        + "\nLatensi: " + ms + " ms"
++                        + "\nJalur: " + p.proxyLabel();
 +            } catch (Exception e) {
 +                result = "Tes IP gagal: " + e.getMessage();
 +            } finally {
 +                if (conn != null) conn.disconnect();
 +            }
 +            String msg = result;
-+            runOnUiThread(() -> new AlertDialog.Builder(this)
-+                    .setTitle("Hasil Tes IP")
-+                    .setMessage(msg)
-+                    .setPositiveButton("OK", null)
-+                    .show());
++            runOnUiThread(() -> {
++                if (!isFinishing()) {
++                    new AlertDialog.Builder(this)
++                            .setTitle("Hasil Tes IP")
++                            .setMessage(msg)
++                            .setPositiveButton("OK", null)
++                            .show();
++                }
++            });
 +        }).start();
 +    }
 +
++    private Intent browserIntent(String url) {
++        // Launch through the Main activity-alias with ACTION_MAIN, the
++        // same entry the launcher used for stock Chromium. Starting
++        // ChromeTabbedActivity directly bypasses first-run/intent
++        // handling and crashes after the NTP appears.
++        Intent intent = new Intent(Intent.ACTION_MAIN);
++        intent.setClassName(getPackageName(),
++                "com.google.android.apps.chrome.Main");
++        intent.addCategory(Intent.CATEGORY_DEFAULT);
++        if (url != null && !url.isEmpty()) {
++            intent.setData(Uri.parse(url));
++            intent.setAction(Intent.ACTION_VIEW);
++        }
++        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        return intent;
++    }
++
 +    private void launch(LcProfiles.Profile p) {
-+        String activeId = LcProfiles.activeId(this);
-+        Intent browser = Intent.makeRestartActivityTask(
-+                new android.content.ComponentName(getPackageName(),
-+                        "org.chromium.chrome.browser.ChromeTabbedActivity"));
-+        if (p.id.equals(activeId) && !sRestartNeeded) {
-+            Intent normal = new Intent();
-+            normal.setClassName(getPackageName(),
-+                    "org.chromium.chrome.browser.ChromeTabbedActivity");
-+            normal.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-+            startActivity(normal);
++        launch(p, null);
++    }
++
++    private void launch(LcProfiles.Profile p, String url) {
++        try {
++            String activeId = LcProfiles.activeId(this);
++            if (p.id.equals(activeId) && !sRestartNeeded) {
++                startActivity(browserIntent(url));
++                return;
++            }
++            sRestartNeeded = false;
++            LcProfiles.setActiveId(this, p.id);
++            Intent restart = Intent.makeRestartActivityTask(
++                    new android.content.ComponentName(getPackageName(),
++                            "com.google.android.apps.chrome.Main"));
++            if (url != null && !url.isEmpty()) {
++                restart.setData(Uri.parse(url));
++            }
++            PendingIntent pending = PendingIntent.getActivity(this, 0,
++                    restart, PendingIntent.FLAG_UPDATE_CURRENT
++                            | PendingIntent.FLAG_IMMUTABLE);
++            AlarmManager alarm =
++                    (AlarmManager) getSystemService(Context.ALARM_SERVICE);
++            if (alarm != null) {
++                alarm.set(AlarmManager.RTC,
++                        System.currentTimeMillis() + 400, pending);
++            }
++            toast("Beralih ke profil " + p.name + "…");
++            finish();
++            Process.killProcess(Process.myPid());
++        } catch (Throwable t) {
++            LcProfiles.logCrash(this, "launch profile", t);
++            toast("Gagal launch: " + t.getMessage()
++                    + " (detail di crash.log)");
++        }
++    }
++
++    // ---------- file picker results ----------
++
++    @Override
++    protected void onActivityResult(int requestCode, int resultCode,
++            Intent data) {
++        super.onActivityResult(requestCode, resultCode, data);
++        if (resultCode != RESULT_OK || data == null
++                || data.getData() == null) {
 +            return;
 +        }
-+        sRestartNeeded = false;
-+        // Switch profile: persist choice, schedule relaunch of the
-+        // browser in a fresh process, then kill this process so the
-+        // next attachBaseContext installs the new profile's dirs.
-+        LcProfiles.setActiveId(this, p.id);
-+        PendingIntent pending = PendingIntent.getActivity(this, 0, browser,
-+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-+        AlarmManager alarm = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-+        if (alarm != null) {
-+            alarm.set(AlarmManager.RTC, System.currentTimeMillis() + 400, pending);
++        Uri uri = data.getData();
++        new Thread(() -> {
++            String message;
++            try {
++                switch (requestCode) {
++                    case REQ_EXPORT_BACKUP:
++                        writeUri(uri, LcProfiles.exportBackup(this));
++                        message = "Backup diexport.";
++                        break;
++                    case REQ_IMPORT_BACKUP:
++                        boolean imported =
++                                LcProfiles.importBackup(this, readUri(uri));
++                        if (imported) sRestartNeeded = true;
++                        message = imported
++                                ? "Backup diimport. Launch profil untuk "
++                                        + "memakai."
++                                : "File backup tidak valid.";
++                        break;
++                    case REQ_EXPORT_COOKIE: {
++                        String stored = LcProfiles.readFile(
++                                cookieFile(mCookieProfile));
++                        JSONArray cookies = stored.isEmpty()
++                                ? new JSONArray() : new JSONArray(stored);
++                        writeUri(uri, mCookieNetscape
++                                ? toNetscape(cookies) : cookies.toString(2));
++                        message = cookies.length() + " cookie diexport.";
++                        break;
++                    }
++                    case REQ_IMPORT_COOKIE: {
++                        String text = readUri(uri);
++                        JSONArray cookies = mCookieNetscape
++                                ? parseNetscape(text) : new JSONArray(text);
++                        LcProfiles.writeFile(cookieFile(mCookieProfile),
++                                cookies.toString());
++                        message = cookies.length() + " cookie diimport ke "
++                                + "profil " + mCookieProfile.name + ".";
++                        break;
++                    }
++                    default:
++                        message = "";
++                        break;
++                }
++            } catch (Exception e) {
++                LcProfiles.logCrash(this, "file picker " + requestCode, e);
++                message = "Gagal: " + e.getMessage();
++            }
++            String msg = message;
++            runOnUiThread(() -> {
++                toast(msg);
++                if (mBackAction == null) showTab(mTab);
++            });
++        }).start();
++    }
++
++    private String readUri(Uri uri) throws Exception {
++        try (InputStream in = getContentResolver().openInputStream(uri);
++                BufferedReader reader = new BufferedReader(
++                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
++            StringBuilder sb = new StringBuilder();
++            String line;
++            while ((line = reader.readLine()) != null) {
++                sb.append(line).append('\n');
++            }
++            return sb.toString();
 +        }
-+        Toast.makeText(this, "Beralih ke profil " + p.name + "…",
-+                Toast.LENGTH_SHORT).show();
-+        finish();
-+        Process.killProcess(Process.myPid());
++    }
++
++    private void writeUri(Uri uri, String text) throws Exception {
++        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
++            out.write(text.getBytes(StandardCharsets.UTF_8));
++        }
 +    }
 +}
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
 new file mode 100644
-index 0000000..1225fbc
+index 0000000..608b21d
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,754 @@
 +// Copyright 2026 The Life Changer Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -699,34 +3401,43 @@ index 0000000..1225fbc
 +
 +import android.app.ActivityManager;
 +import android.content.Context;
-+import android.content.ContextWrapper;
-+import android.content.SharedPreferences;
 +import android.os.Build;
 +import android.util.DisplayMetrics;
 +
 +import org.chromium.base.CommandLine;
 +import org.chromium.base.PathUtils;
++import org.chromium.chrome.base.R;
 +import org.json.JSONArray;
 +import org.json.JSONObject;
 +
 +import java.io.File;
 +import java.io.FileInputStream;
 +import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.io.PrintWriter;
++import java.io.StringWriter;
 +import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
 +import java.security.SecureRandom;
 +import java.util.ArrayList;
 +import java.util.List;
 +import java.util.Locale;
 +
 +/**
-+ * Life Changer profile registry, adaptive presets and startup wiring.
++ * Life Changer core: profile registry, adaptive preset database,
++ * startup wiring and crash logging.
 + *
-+ * All state lives under files/lifechanger/, outside any profile data
-+ * directory, so it can be read in attachBaseContext before PathUtils
-+ * suffix is installed. Each profile gets its own private data directory
-+ * (app_lc_<id>), its own cache subdirectory and its own
-+ * SharedPreferences file name, so cookies, storage, history and the
-+ * default shared preferences do not leak between profiles.
++ * State lives under files/lifechanger/, outside any profile data
++ * directory, readable in attachBaseContext before the PathUtils
++ * suffix is installed. Each profile gets its own private data
++ * directory (app_lc_<id>) and cache subdirectory.
++ *
++ * The application base context is NEVER wrapped: wrapping it breaks
++ * Android internals that cast the base context to ContextImpl when
++ * instantiating receivers/providers (ClassCastException, observed on
++ * device 21 Dec 2026). Per-profile SharedPreferences are instead
++ * renamed by overriding getSharedPreferences in the Application
++ * subclass, which leaves every framework cast untouched.
 + */
 +public final class LcProfiles {
 +    private LcProfiles() {}
@@ -735,11 +3446,17 @@ index 0000000..1225fbc
 +        public String id;
 +        public String name;
 +        public String tag = "";
++        public String notes = "";
++        public boolean archived = false;
 +        public long created;
 +        public String seed;
 +        public String presetId = "host";
 +        public String language = "id-ID";
 +        public String timezone = "Asia/Jakarta";
++        public boolean geoFollowProxy = true;
++        public boolean canvasNoise = true;
++        public boolean audioNoise = true;
++        public boolean webrtcGuard = true;
 +        /** direct | http | https | socks5. Direct is the default and
 +         *  means no proxy switch at all, so a system VPN outside the
 +         *  app keeps working untouched. */
@@ -747,21 +3464,22 @@ index 0000000..1225fbc
 +        public String proxyHost = "";
 +        public int proxyPort = 0;
 +        public String proxyUser = "";
++        public String proxyPass = "";
 +
 +        JSONObject toJson() throws Exception {
 +            JSONObject o = new JSONObject();
-+            o.put("id", id);
-+            o.put("name", name);
-+            o.put("tag", tag);
-+            o.put("created", created);
-+            o.put("seed", seed);
-+            o.put("presetId", presetId);
-+            o.put("language", language);
++            o.put("id", id); o.put("name", name); o.put("tag", tag);
++            o.put("notes", notes); o.put("archived", archived);
++            o.put("created", created); o.put("seed", seed);
++            o.put("presetId", presetId); o.put("language", language);
 +            o.put("timezone", timezone);
-+            o.put("proxyType", proxyType);
-+            o.put("proxyHost", proxyHost);
-+            o.put("proxyPort", proxyPort);
-+            o.put("proxyUser", proxyUser);
++            o.put("geoFollowProxy", geoFollowProxy);
++            o.put("canvasNoise", canvasNoise);
++            o.put("audioNoise", audioNoise);
++            o.put("webrtcGuard", webrtcGuard);
++            o.put("proxyType", proxyType); o.put("proxyHost", proxyHost);
++            o.put("proxyPort", proxyPort); o.put("proxyUser", proxyUser);
++            o.put("proxyPass", proxyPass);
 +            return o;
 +        }
 +
@@ -770,16 +3488,33 @@ index 0000000..1225fbc
 +            p.id = o.optString("id", "");
 +            p.name = o.optString("name", "Profil");
 +            p.tag = o.optString("tag", "");
++            p.notes = o.optString("notes", "");
++            p.archived = o.optBoolean("archived", false);
 +            p.created = o.optLong("created", 0);
 +            p.seed = o.optString("seed", "");
 +            p.presetId = o.optString("presetId", "host");
 +            p.language = o.optString("language", "id-ID");
 +            p.timezone = o.optString("timezone", "Asia/Jakarta");
++            p.geoFollowProxy = o.optBoolean("geoFollowProxy", true);
++            p.canvasNoise = o.optBoolean("canvasNoise", true);
++            p.audioNoise = o.optBoolean("audioNoise", true);
++            p.webrtcGuard = o.optBoolean("webrtcGuard", true);
 +            p.proxyType = o.optString("proxyType", "direct");
 +            p.proxyHost = o.optString("proxyHost", "");
 +            p.proxyPort = o.optInt("proxyPort", 0);
 +            p.proxyUser = o.optString("proxyUser", "");
++            p.proxyPass = o.optString("proxyPass", "");
 +            return p;
++        }
++
++        public Profile copy() {
++            try {
++                return fromJson(toJson());
++            } catch (Exception e) {
++                Profile p = new Profile();
++                p.id = id; p.name = name; p.seed = seed;
++                return p;
++            }
 +        }
 +
 +        public boolean hasProxy() {
@@ -789,65 +3524,53 @@ index 0000000..1225fbc
 +
 +        public String proxyLabel() {
 +            if ("direct".equals(proxyType)) return "Direct / VPN eksternal";
-+            if (!hasProxy()) return proxyType.toUpperCase(Locale.US) + " belum lengkap";
-+            return proxyType.toUpperCase(Locale.US) + " " + proxyHost + ":" + proxyPort;
++            if (!hasProxy()) {
++                return proxyType.toUpperCase(Locale.US) + " belum lengkap";
++            }
++            return proxyType.toUpperCase(Locale.US) + " " + proxyHost
++                    + ":" + proxyPort;
 +        }
 +    }
 +
-+    /** One hardware cluster in the preset database. Models in a cluster
-+     *  share SoC/GPU class, resolution and DPR, so a preset never asks
-+     *  the host hardware to pretend to be something it is not. The
-+     *  database is data, not code paths: adding hundreds of models is
-+     *  adding rows here (later moved to a JSON asset). */
++    /** One row of the preset database: a real device in a hardware
++     *  cluster (SoC/GPU/resolution/DPR/cores/RAM). */
 +    public static final class Preset {
 +        public final String id;
 +        public final String label;
 +        public final String manufacturer;
 +        public final String model;
++        public final String soc;
++        public final String gpu;
 +        public final int width;
 +        public final int height;
 +        public final int densityDpi;
-+        public final String gpu;
 +        public final int cores;
 +        public final int deviceMemoryGb;
++        public final String androidVersion;
++        public final String userAgent;
 +
 +        Preset(String id, String label, String manufacturer, String model,
-+                int width, int height, int densityDpi, String gpu, int cores,
-+                int deviceMemoryGb) {
-+            this.id = id;
-+            this.label = label;
-+            this.manufacturer = manufacturer;
-+            this.model = model;
-+            this.width = width;
-+            this.height = height;
-+            this.densityDpi = densityDpi;
-+            this.gpu = gpu;
-+            this.cores = cores;
++                String soc, String gpu, int width, int height, int densityDpi,
++                int cores, int deviceMemoryGb, String androidVersion,
++                String userAgent) {
++            this.id = id; this.label = label;
++            this.manufacturer = manufacturer; this.model = model;
++            this.soc = soc; this.gpu = gpu;
++            this.width = width; this.height = height;
++            this.densityDpi = densityDpi; this.cores = cores;
 +            this.deviceMemoryGb = deviceMemoryGb;
-+        }
-+
-+        public String userAgent() {
-+            // M1 only: model-correct UA. Client Hints and the rest of
-+            // the persona are engine patches (M2); do not fake them here.
-+            return "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE + "; "
-+                    + model + ") AppleWebKit/537.36 (KHTML, like Gecko) "
-+                    + "Chrome/159.0.0.0 Mobile Safari/537.36";
++            this.androidVersion = androidVersion;
++            this.userAgent = userAgent;
 +        }
 +    }
-+
-+    // Cluster: Snapdragon 7s Gen 2 / Adreno 710 / 1220x2712 / 446ppi.
-+    private static final Preset[] PRESETS = {
-+        new Preset("poco-x6-5g", "POCO X6 5G", "Xiaomi", "2311DRK48G",
-+                1220, 2712, 446, "Adreno (TM) 710", 8, 8),
-+        new Preset("redmi-note-13-pro-5g", "Redmi Note 13 Pro 5G", "Xiaomi",
-+                "2312DRA50G", 1220, 2712, 446, "Adreno (TM) 710", 8, 8),
-+    };
 +
 +    private static File sDir;
 +    private static String sActiveId;
 +    private static Profile sActiveProfile;
++    private static List<Preset> sPresets;
++    private static boolean sCrashHandlerInstalled;
 +
-+    private static File dir(Context context) {
++    public static File dir(Context context) {
 +        if (sDir == null) {
 +            sDir = new File(context.getFilesDir(), "lifechanger");
 +            //noinspection ResultOfMethodCallIgnored
@@ -856,24 +3579,30 @@ index 0000000..1225fbc
 +        return sDir;
 +    }
 +
-+    private static String readFile(File f) {
++    public static String readFile(File f) {
 +        try (FileInputStream in = new FileInputStream(f)) {
-+            byte[] buf = new byte[(int) Math.min(f.length(), 1 << 20)];
-+            int n = in.read(buf);
-+            return n <= 0 ? "" : new String(buf, 0, n, StandardCharsets.UTF_8);
++            byte[] buf = new byte[(int) Math.min(f.length(), 4 << 20)];
++            int total = 0;
++            int n;
++            while (total < buf.length
++                    && (n = in.read(buf, total, buf.length - total)) > 0) {
++                total += n;
++            }
++            return total <= 0 ? ""
++                    : new String(buf, 0, total, StandardCharsets.UTF_8);
 +        } catch (Exception e) {
 +            return "";
 +        }
 +    }
 +
-+    private static void writeFile(File f, String text) {
++    public static void writeFile(File f, String text) {
 +        try {
 +            File parent = f.getParentFile();
 +            if (parent != null) {
 +                //noinspection ResultOfMethodCallIgnored
 +                parent.mkdirs();
 +            }
-+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
++            File tmp = new File(parent, f.getName() + ".tmp");
 +            try (FileOutputStream out = new FileOutputStream(tmp)) {
 +                out.write(text.getBytes(StandardCharsets.UTF_8));
 +            }
@@ -885,9 +3614,32 @@ index 0000000..1225fbc
 +                tmp.delete();
 +            }
 +        } catch (Exception ignored) {
-+            // Registry write failure must never crash startup; the
-+            // in-memory profile still applies for this process.
++            // Registry write failure must never crash startup.
 +        }
++    }
++
++    /** Append to files/lifechanger/crash.log, readable by the user. */
++    public static void logCrash(Context context, String where, Throwable t) {
++        try {
++            StringWriter sw = new StringWriter();
++            if (t != null) t.printStackTrace(new PrintWriter(sw));
++            File f = new File(dir(context), "crash.log");
++            String old = f.length() > 262144 ? "" : readFile(f);
++            writeFile(f, old + "\n[" + new java.util.Date() + "] " + where
++                    + "\n" + sw + "\n");
++        } catch (Exception ignored) {
++        }
++    }
++
++    public static void installCrashLogger(final Context context) {
++        if (sCrashHandlerInstalled) return;
++        sCrashHandlerInstalled = true;
++        final Thread.UncaughtExceptionHandler previous =
++                Thread.getDefaultUncaughtExceptionHandler();
++        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
++            logCrash(context, "uncaught in " + thread.getName(), throwable);
++            if (previous != null) previous.uncaughtException(thread, throwable);
++        });
 +    }
 +
 +    public static synchronized List<Profile> load(Context context) {
@@ -900,7 +3652,8 @@ index 0000000..1225fbc
 +                    Profile p = Profile.fromJson(arr.getJSONObject(i));
 +                    if (isValidId(p.id)) list.add(p);
 +                }
-+            } catch (Exception ignored) {
++            } catch (Exception e) {
++                logCrash(context, "profiles.json parse", e);
 +            }
 +        }
 +        if (list.isEmpty()) {
@@ -917,7 +3670,9 @@ index 0000000..1225fbc
 +            JSONArray arr = new JSONArray();
 +            for (Profile p : list) arr.put(p.toJson());
 +            writeFile(new File(dir(context), "profiles.json"), arr.toString());
-+        } catch (Exception ignored) {
++            sActiveProfile = null;
++        } catch (Exception e) {
++            logCrash(context, "profiles save", e);
 +        }
 +    }
 +
@@ -925,26 +3680,23 @@ index 0000000..1225fbc
 +        return id != null && id.matches("p[0-9a-f]{8}");
 +    }
 +
-+    private static String newId() {
-+        byte[] b = new byte[4];
-+        new SecureRandom().nextBytes(b);
-+        StringBuilder sb = new StringBuilder("p");
-+        for (byte x : b) sb.append(String.format(Locale.US, "%02x", x));
-+        return sb.toString();
-+    }
-+
-+    private static String newSeed() {
-+        byte[] b = new byte[16];
++    private static String hex(int bytes) {
++        byte[] b = new byte[bytes];
 +        new SecureRandom().nextBytes(b);
 +        StringBuilder sb = new StringBuilder();
 +        for (byte x : b) sb.append(String.format(Locale.US, "%02x", x));
 +        return sb.toString();
 +    }
 +
++    public static String newSeed() {
++        return hex(16);
++    }
++
 +    public static Profile newProfile(Context context, String name) {
 +        Profile p = new Profile();
-+        p.id = newId();
-+        p.name = name == null || name.trim().isEmpty() ? "Profil baru" : name.trim();
++        p.id = "p" + hex(4);
++        p.name = name == null || name.trim().isEmpty()
++                ? "Profil baru" : name.trim();
 +        p.created = System.currentTimeMillis();
 +        p.seed = newSeed();
 +        List<Preset> matching = matchingPresets(context);
@@ -974,31 +3726,57 @@ index 0000000..1225fbc
 +    public static synchronized Profile activeProfile(Context context) {
 +        if (sActiveProfile != null) return sActiveProfile;
 +        String id = activeId(context);
-+        for (Profile p : load(context)) {
++        List<Profile> list = load(context);
++        for (Profile p : list) {
 +            if (p.id.equals(id)) {
 +                sActiveProfile = p;
 +                return p;
 +            }
 +        }
-+        List<Profile> list = load(context);
 +        sActiveProfile = list.get(0);
 +        setActiveId(context, sActiveProfile.id);
 +        return sActiveProfile;
 +    }
 +
-+    /** Presets whose cluster matches this host. The host-derived
-+     *  preset always matches; database rows match on resolution. */
-+    public static List<Preset> matchingPresets(Context context) {
-+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
-+        int w = Math.min(dm.widthPixels, dm.heightPixels);
-+        int h = Math.max(dm.widthPixels, dm.heightPixels);
++    // ---- Preset database (res/raw/lc_presets.json) ----
++
++    public static synchronized List<Preset> allPresets(Context context) {
++        if (sPresets != null) return sPresets;
 +        List<Preset> out = new ArrayList<>();
-+        out.add(hostPreset(context));
-+        for (Preset p : PRESETS) {
-+            int pw = Math.min(p.width, p.height);
-+            int ph = Math.max(p.width, p.height);
-+            if (pw == w && ph == h) out.add(p);
++        try (InputStream in = context.getResources()
++                .openRawResource(R.raw.lc_presets)) {
++            byte[] buf = new byte[1 << 20];
++            int total = 0;
++            int n;
++            while (total < buf.length
++                    && (n = in.read(buf, total, buf.length - total)) > 0) {
++                total += n;
++            }
++            JSONObject root = new JSONObject(
++                    new String(buf, 0, total, StandardCharsets.UTF_8));
++            JSONArray clusters = root.getJSONArray("clusters");
++            for (int i = 0; i < clusters.length(); i++) {
++                JSONObject c = clusters.getJSONObject(i);
++                JSONArray models = c.getJSONArray("models");
++                for (int j = 0; j < models.length(); j++) {
++                    JSONObject m = models.getJSONObject(j);
++                    JSONArray av = m.optJSONArray("androidVersions");
++                    out.add(new Preset(
++                            m.getString("id"), m.getString("label"),
++                            m.getString("manufacturer"), m.getString("model"),
++                            c.getString("soc"), c.getString("gpu"),
++                            c.getInt("width"), c.getInt("height"),
++                            c.getInt("densityDpi"), c.getInt("cores"),
++                            c.getInt("deviceMemoryGb"),
++                            av != null && av.length() > 0
++                                    ? av.optString(0, "") : "",
++                            m.optString("userAgent", "")));
++                }
++            }
++        } catch (Exception e) {
++            logCrash(context, "preset db load", e);
 +        }
++        sPresets = out;
 +        return out;
 +    }
 +
@@ -1006,88 +3784,151 @@ index 0000000..1225fbc
 +        DisplayMetrics dm = context.getResources().getDisplayMetrics();
 +        int ramGb = 8;
 +        try {
-+            ActivityManager am =
-+                    (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
++            ActivityManager am = (ActivityManager)
++                    context.getSystemService(Context.ACTIVITY_SERVICE);
 +            if (am != null) {
-+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
++                ActivityManager.MemoryInfo mi =
++                        new ActivityManager.MemoryInfo();
 +                am.getMemoryInfo(mi);
-+                ramGb = (int) Math.max(2, Math.min(8, Math.round(mi.totalMem / 1073741824.0)));
++                ramGb = (int) Math.max(2, Math.min(8,
++                        Math.round(mi.totalMem / 1073741824.0)));
 +            }
 +        } catch (Exception ignored) {
 +        }
-+        return new Preset("host", Build.MANUFACTURER + " " + Build.MODEL + " (HP ini)",
-+                Build.MANUFACTURER, Build.MODEL, dm.widthPixels, dm.heightPixels,
-+                dm.densityDpi, "", Runtime.getRuntime().availableProcessors(), ramGb);
++        String soc = Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null
++                    ? Build.SOC_MODEL : "";
++        return new Preset("host",
++                Build.MANUFACTURER + " " + Build.MODEL + " (HP ini)",
++                Build.MANUFACTURER, Build.MODEL, soc, "",
++                Math.min(dm.widthPixels, dm.heightPixels),
++                Math.max(dm.widthPixels, dm.heightPixels),
++                dm.densityDpi, Runtime.getRuntime().availableProcessors(),
++                ramGb, Build.VERSION.RELEASE,
++                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
++                        + "(KHTML, like Gecko) Chrome/159.0.0.0 "
++                        + "Mobile Safari/537.36");
++    }
++
++    /** A preset matches this host when its screen geometry and core
++     *  count are the host's own: the persona then never asks the
++     *  hardware to pretend to be a different class of device. */
++    public static boolean presetMatchesHost(Context context, Preset preset) {
++        if ("host".equals(preset.id)) return true;
++        Preset host = hostPreset(context);
++        int pw = Math.min(preset.width, preset.height);
++        int ph = Math.max(preset.width, preset.height);
++        return pw == host.width && ph == host.height
++                && Math.abs(preset.densityDpi - host.densityDpi) <= 30
++                && preset.cores == host.cores;
++    }
++
++    public static List<Preset> matchingPresets(Context context) {
++        List<Preset> out = new ArrayList<>();
++        out.add(hostPreset(context));
++        for (Preset p : allPresets(context)) {
++            if (presetMatchesHost(context, p)) out.add(p);
++        }
++        return out;
 +    }
 +
 +    public static Preset presetById(Context context, String id) {
-+        for (Preset p : matchingPresets(context)) {
-+            if (p.id.equals(id)) return p;
++        if (id != null) {
++            for (Preset p : allPresets(context)) {
++                if (p.id.equals(id)) return p;
++            }
 +        }
 +        return hostPreset(context);
 +    }
 +
-+    public static boolean presetMatchesHost(Context context, Profile profile) {
-+        for (Preset p : matchingPresets(context)) {
-+            if (p.id.equals(profile.presetId)) return true;
++    /** Persona consistency score 0-100 with human notes. */
++    public static int consistencyScore(Context context, Profile p,
++            List<String> notes) {
++        int score = 0;
++        Preset preset = presetById(context, p.presetId);
++        if (presetMatchesHost(context, preset)) {
++            score += 40;
++        } else {
++            notes.add("Preset " + preset.label
++                    + " tidak cocok dengan layar/core HP ini.");
 +        }
-+        return false;
++        if ("direct".equals(p.proxyType)) {
++            score += 20;
++            notes.add("Direct: IP asli/VPN eksternal yang terlihat.");
++        } else if (p.hasProxy()) {
++            score += 20;
++        } else {
++            notes.add("Proxy dipilih tapi host/port belum lengkap.");
++        }
++        if (p.timezone != null && p.timezone.contains("/")) {
++            score += 15;
++        } else {
++            notes.add("Timezone belum valid.");
++        }
++        if (p.language != null && p.language.length() >= 2) score += 10;
++        if (p.seed != null && p.seed.length() == 32) {
++            score += 15;
++        } else {
++            notes.add("Seed belum lengkap, acak ulang seed.");
++        }
++        return score;
 +    }
 +
-+    /** Wrap the base context so default SharedPreferences are per
-+     *  profile. Application.getSharedPreferences delegates to the base
-+     *  context, and PreferenceManager.getDefaultSharedPreferences goes
-+     *  through it, so renaming here isolates Chrome's app prefs. */
-+    public static Context wrapContext(Context base) {
-+        try {
-+            final String suffix = "_" + activeId(base);
-+            return new ContextWrapper(base) {
-+                @Override
-+                public SharedPreferences getSharedPreferences(String name, int mode) {
-+                    return super.getSharedPreferences(name + suffix, mode);
-+                }
++    // ---- Startup ----
 +
-+                @Override
-+                public boolean deleteSharedPreferences(String name) {
-+                    return super.deleteSharedPreferences(name + suffix);
-+                }
-+            };
++    /** SharedPreferences name for the active profile. Called from the
++     *  Application subclass override only; the base context itself is
++     *  never wrapped (see class doc). */
++    public static String prefsName(Context context, String name) {
++        try {
++            return name + "_" + activeId(context);
 +        } catch (Exception e) {
-+            return base;
++            return name;
 +        }
 +    }
 +
-+    /** Called in attachBaseContext after command line init, browser
-+     *  process only. Installs per-profile data/cache dirs, writes the
-+     *  persona file, and applies only official switches that are safe
-+     *  in M1. Direct profiles get no proxy switch at all: Chromium
-+     *  then uses the system network path, including an external VPN. */
++    /** Browser process, attachBaseContext, after command line init.
++     *  Fully guarded: any failure falls back to the stock suffix so
++     *  the browser always starts. Only the proxy switch is applied;
++     *  --user-agent/--lang are not supported on the Android path and
++     *  the reduced Android UA is identical for every device anyway.
++     *  Direct profiles get no proxy switch, so an external VPN keeps
++     *  working at OS level. */
 +    public static void applyStartup(Context context) {
-+        Profile profile = activeProfile(context);
-+        PathUtils.setPrivateDataDirectorySuffix(
-+                "lc_" + profile.id, "lc_cache_" + profile.id);
-+        writePersona(context, profile);
++        installCrashLogger(context);
++        Profile profile;
 +        try {
-+            CommandLine cl = CommandLine.getInstance();
-+            if (profile.language != null && !profile.language.isEmpty()) {
-+                cl.appendSwitchWithValue("lang", profile.language);
++            profile = activeProfile(context);
++            PathUtils.setPrivateDataDirectorySuffix(
++                    "lc_" + profile.id, "lc_cache_" + profile.id);
++        } catch (Throwable t) {
++            logCrash(context, "applyStartup profile", t);
++            try {
++                PathUtils.setPrivateDataDirectorySuffix("chrome");
++            } catch (Throwable ignored) {
 +            }
-+            Preset preset = presetById(context, profile.presetId);
-+            if (!"host".equals(preset.id)) {
-+                cl.appendSwitchWithValue("user-agent", preset.userAgent());
-+            }
++            return;
++        }
++        try {
++            writePersona(context, profile);
++        } catch (Throwable t) {
++            logCrash(context, "writePersona", t);
++        }
++        try {
 +            if (profile.hasProxy()) {
 +                String value = profile.proxyType + "://";
 +                if (!profile.proxyUser.isEmpty()) {
-+                    value += profile.proxyUser + "@";
++                    value += profile.proxyUser;
++                    if (!profile.proxyPass.isEmpty()) {
++                        value += ":" + profile.proxyPass;
++                    }
++                    value += "@";
 +                }
 +                value += profile.proxyHost + ":" + profile.proxyPort;
-+                cl.appendSwitchWithValue("proxy-server", value);
++                CommandLine.getInstance()
++                        .appendSwitchWithValue("proxy-server", value);
 +            }
-+            // Direct: deliberately no --proxy-server and no
-+            // --no-proxy-server, so system VPN routing is untouched.
-+        } catch (Exception ignored) {
-+            // Switch failure must not block browser startup.
++        } catch (Throwable t) {
++            logCrash(context, "proxy switch", t);
 +        }
 +    }
 +
@@ -1100,8 +3941,10 @@ index 0000000..1225fbc
 +            JSONObject device = new JSONObject();
 +            device.put("manufacturer", preset.manufacturer);
 +            device.put("model", preset.model);
-+            device.put("androidVersion", Build.VERSION.RELEASE);
++            device.put("soc", preset.soc);
++            device.put("androidVersion", preset.androidVersion);
 +            device.put("chromeVersion", "159.0.8154.112");
++            device.put("userAgent", preset.userAgent);
 +            device.put("hardwareConcurrency", preset.cores);
 +            device.put("deviceMemoryGb", preset.deviceMemoryGb);
 +            JSONObject screen = new JSONObject();
@@ -1112,7 +3955,6 @@ index 0000000..1225fbc
 +            device.put("screen", screen);
 +            if (!preset.gpu.isEmpty()) {
 +                JSONObject gpu = new JSONObject();
-+                gpu.put("webglVendor", "Qualcomm");
 +                gpu.put("webglRenderer", preset.gpu);
 +                device.put("gpu", gpu);
 +            }
@@ -1121,6 +3963,12 @@ index 0000000..1225fbc
 +            locale.put("language", profile.language);
 +            locale.put("timezone", profile.timezone);
 +            persona.put("locale", locale);
++            JSONObject fp = new JSONObject();
++            fp.put("canvasNoise", profile.canvasNoise);
++            fp.put("audioNoise", profile.audioNoise);
++            fp.put("webrtcGuard", profile.webrtcGuard);
++            fp.put("geoFollowProxy", profile.geoFollowProxy);
++            persona.put("fingerprint", fp);
 +            if (profile.hasProxy()) {
 +                JSONObject proxy = new JSONObject();
 +                proxy.put("scheme", profile.proxyType);
@@ -1131,33 +3979,50 @@ index 0000000..1225fbc
 +                }
 +                persona.put("proxy", proxy);
 +            }
-+            File f = new File(new File(dir(context), "profiles/" + profile.id),
-+                    "persona.json");
++            File f = new File(new File(dir(context),
++                    "profiles/" + profile.id), "persona.json");
 +            writeFile(f, persona.toString(2));
-+        } catch (Exception ignored) {
++        } catch (Exception e) {
++            logCrash(context, "persona json", e);
 +        }
 +    }
 +
++    // ---- Profile data dirs, cookies, scenarios, settings ----
++
 +    public static File profileDataDir(Context context, String id) {
-+        // Context.getDir("lc_<id>") == app_lc_<id> under the app data dir.
 +        return new File(context.getFilesDir().getParentFile(), "app_lc_" + id);
++    }
++
++    public static File profileFilesDir(Context context, String id) {
++        File f = new File(dir(context), "profiles/" + id);
++        //noinspection ResultOfMethodCallIgnored
++        f.mkdirs();
++        return f;
 +    }
 +
 +    public static void deleteProfileData(Context context, String id) {
 +        deleteRecursive(profileDataDir(context, id));
 +        deleteRecursive(new File(context.getCacheDir(), "lc_cache_" + id));
 +        deleteRecursive(new File(dir(context), "profiles/" + id));
-+        // Direct file delete: the wrapped context would append the
-+        // active profile's suffix, which is not the deleted profile.
-+        File prefs = new File(context.getFilesDir().getParentFile(),
-+                "shared_prefs/" + context.getPackageName()
-+                        + "_preferences_" + id + ".xml");
-+        //noinspection ResultOfMethodCallIgnored
-+        prefs.delete();
++        File prefsDir = new File(context.getFilesDir().getParentFile(),
++                "shared_prefs");
++        File[] prefs = prefsDir.listFiles();
++        if (prefs != null) {
++            for (File f : prefs) {
++                if (f.getName().endsWith("_" + id + ".xml")) {
++                    //noinspection ResultOfMethodCallIgnored
++                    f.delete();
++                }
++            }
++        }
 +    }
 +
-+    public static void copyProfileData(Context context, String fromId, String toId) {
-+        copyRecursive(profileDataDir(context, fromId), profileDataDir(context, toId));
++    public static void copyProfileData(Context context, String fromId,
++            String toId) {
++        copyRecursive(profileDataDir(context, fromId),
++                profileDataDir(context, toId));
++        copyRecursive(new File(dir(context), "profiles/" + fromId),
++                new File(dir(context), "profiles/" + toId));
 +    }
 +
 +    private static void deleteRecursive(File f) {
@@ -1189,6 +4054,96 @@ index 0000000..1225fbc
 +            int n;
 +            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
 +        } catch (Exception ignored) {
++        }
++    }
++
++    /** Generic JSON array store (scenarios). */
++    public static JSONArray loadArray(Context context, String fileName) {
++        String text = readFile(new File(dir(context), fileName));
++        if (!text.isEmpty()) {
++            try {
++                return new JSONArray(text);
++            } catch (Exception ignored) {
++            }
++        }
++        return new JSONArray();
++    }
++
++    public static void saveArray(Context context, String fileName,
++            JSONArray arr) {
++        writeFile(new File(dir(context), fileName), arr.toString());
++    }
++
++    public static JSONObject loadSettings(Context context) {
++        String text = readFile(new File(dir(context), "settings.json"));
++        if (!text.isEmpty()) {
++            try {
++                return new JSONObject(text);
++            } catch (Exception ignored) {
++            }
++        }
++        return new JSONObject();
++    }
++
++    public static void saveSettings(Context context, JSONObject settings) {
++        writeFile(new File(dir(context), "settings.json"),
++                settings.toString());
++    }
++
++    public static String hashPin(String pin) {
++        try {
++            MessageDigest md = MessageDigest.getInstance("SHA-256");
++            byte[] digest = md.digest(
++                    ("lifechanger:" + pin).getBytes(StandardCharsets.UTF_8));
++            StringBuilder sb = new StringBuilder();
++            for (byte x : digest) {
++                sb.append(String.format(Locale.US, "%02x", x));
++            }
++            return sb.toString();
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    /** Full registry backup text (profiles + scenarios + settings). */
++    public static String exportBackup(Context context) {
++        try {
++            JSONObject root = new JSONObject();
++            root.put("app", "Life Changer");
++            root.put("version", 1);
++            root.put("profiles", new JSONArray(
++                    readFile(new File(dir(context), "profiles.json"))));
++            root.put("scenarios", loadArray(context, "scenarios.json"));
++            JSONObject settings = loadSettings(context);
++            settings.remove("pinHash");
++            root.put("settings", settings);
++            return root.toString(2);
++        } catch (Exception e) {
++            logCrash(context, "exportBackup", e);
++            return "";
++        }
++    }
++
++    public static boolean importBackup(Context context, String text) {
++        try {
++            JSONObject root = new JSONObject(text);
++            JSONArray profiles = root.getJSONArray("profiles");
++            List<Profile> list = new ArrayList<>();
++            for (int i = 0; i < profiles.length(); i++) {
++                Profile p = Profile.fromJson(profiles.getJSONObject(i));
++                if (isValidId(p.id)) list.add(p);
++            }
++            if (list.isEmpty()) return false;
++            save(context, list);
++            if (root.has("scenarios")) {
++                saveArray(context, "scenarios.json",
++                        root.getJSONArray("scenarios"));
++            }
++            setActiveId(context, list.get(0).id);
++            return true;
++        } catch (Exception e) {
++            logCrash(context, "importBackup", e);
++            return false;
 +        }
 +    }
 +}

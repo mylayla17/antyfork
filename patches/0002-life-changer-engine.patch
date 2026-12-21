@@ -1,0 +1,1000 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 76fb572..eea9352 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -296,6 +296,8 @@ component("base") {
+     "check_op.h",
+     "command_line.cc",
+     "command_line.h",
++    "lc_persona.cc",
++    "lc_persona.h",
+     "component_export.h",
+     "containers/adapters.h",
+     "containers/adapters_internal.h",
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+new file mode 100644
+index 0000000..703ff02
+--- /dev/null
++++ b/base/lc_persona.cc
+@@ -0,0 +1,128 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/lc_persona.h"
++
++#include <cstdlib>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_split.h"
++
++namespace base::lc {
++namespace {
++
++int ParseInt(const std::string& value, int fallback) {
++  if (value.empty()) {
++    return fallback;
++  }
++  char* end = nullptr;
++  long parsed = std::strtol(value.c_str(), &end, 10);
++  if (end == value.c_str() || *end != '\0') {
++    return fallback;
++  }
++  return static_cast<int>(parsed);
++}
++
++Persona ParsePersona() {
++  Persona persona;
++  const CommandLine* command_line = CommandLine::ForCurrentProcess();
++  if (!command_line || !command_line->HasSwitch("lc-persona")) {
++    return persona;
++  }
++  std::vector<std::string> fields = SplitString(
++      command_line->GetSwitchValueASCII("lc-persona"), ";",
++      KEEP_WHITESPACE, SPLIT_WANT_ALL);
++  if (fields.size() != 15 || fields[0] != "v1") {
++    return persona;
++  }
++  persona.seed = fields[1];
++  persona.model = fields[2];
++  persona.manufacturer = fields[3];
++  persona.android_version = fields[4];
++  persona.cores = ParseInt(fields[5], 0);
++  persona.device_memory_gb = ParseInt(fields[6], 0);
++  persona.width = ParseInt(fields[7], 0);
++  persona.height = ParseInt(fields[8], 0);
++  persona.device_pixel_ratio = ParseInt(fields[9], 0) / 100.0;
++  persona.gpu = fields[10];
++  persona.language = fields[11];
++  persona.timezone = fields[12];
++  const std::string& flags = fields[13];
++  if (flags.size() == 4) {
++    persona.canvas_noise = flags[0] == '1';
++    persona.audio_noise = flags[1] == '1';
++    persona.webrtc_guard = flags[2] == '1';
++    persona.geo_follow_proxy = flags[3] == '1';
++  }
++  persona.has_proxy = fields[14] == "1";
++  // A persona without a seed or a model is not a persona; fall back
++  // to stock behaviour instead of half-applying identity fields.
++  persona.valid = !persona.seed.empty() && !persona.model.empty();
++  return persona;
++}
++
++uint64_t SeedHash() {
++  static const uint64_t hash = [] {
++    uint64_t h = 1469598103934665603ull;
++    for (char c : GetPersona().seed) {
++      h ^= static_cast<unsigned char>(c);
++      h *= 1099511628211ull;
++    }
++    return h;
++  }();
++  return hash;
++}
++
++bool Contains(const std::string& haystack, const char* needle) {
++  return haystack.find(needle) != std::string::npos;
++}
++
++}  // namespace
++
++const Persona& GetPersona() {
++  static const NoDestructor<Persona> persona(ParsePersona());
++  return *persona;
++}
++
++uint64_t NoiseHash(uint64_t salt, int64_t x, int64_t y) {
++  uint64_t z = SeedHash() + salt + 0x9e3779b97f4a7c15ull;
++  z ^= static_cast<uint64_t>(x) * 0xbf58476d1ce4e5b9ull;
++  z ^= static_cast<uint64_t>(y) * 0x94d049bb133111ebull;
++  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
++  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
++  return z ^ (z >> 31);
++}
++
++std::string WebglVendor() {
++  const std::string& gpu = GetPersona().gpu;
++  if (Contains(gpu, "Adreno")) {
++    return "Qualcomm";
++  }
++  if (Contains(gpu, "Mali")) {
++    return "ARM";
++  }
++  if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
++    return "Imagination Technologies";
++  }
++  if (Contains(gpu, "Xclipse")) {
++    return "Samsung";
++  }
++  if (Contains(gpu, "Apple")) {
++    return "Apple Inc.";
++  }
++  return "Google Inc.";
++}
++
++std::string WebglRenderer() {
++  const Persona& persona = GetPersona();
++  if (persona.gpu.empty()) {
++    return std::string();
++  }
++  return "ANGLE (" + WebglVendor() + ", " + persona.gpu +
++         ", OpenGL ES 3.2)";
++}
++
++}  // namespace base::lc
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+new file mode 100644
+index 0000000..9bac9d6
+--- /dev/null
++++ b/base/lc_persona.h
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef BASE_LC_PERSONA_H_
++#define BASE_LC_PERSONA_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/base_export.h"
++
++namespace base::lc {
++
++// Persona of the active Life Changer profile, delivered to every
++// process through the --lc-persona command line switch (the browser
++// process appends it from Java, RenderProcessHost copies it to
++// renderers). Format, semicolon separated, fields sanitized in Java:
++// v1;seed;model;manufacturer;android;cores;mem_gb;width;height;
++// dpr_x100;gpu;language;timezone;flags;has_proxy
++// flags is four '0'/'1' chars: canvas, audio, webrtc, geolocation.
++// Absent or malformed switch => valid() is false and every caller
++// must fall back to stock Chromium behaviour.
++struct BASE_EXPORT Persona {
++  bool valid = false;
++  std::string seed;
++  std::string model;
++  std::string manufacturer;
++  std::string android_version;
++  int cores = 0;
++  int device_memory_gb = 0;
++  int width = 0;
++  int height = 0;
++  double device_pixel_ratio = 0;
++  std::string gpu;
++  std::string language;
++  std::string timezone;
++  bool canvas_noise = false;
++  bool audio_noise = false;
++  bool webrtc_guard = false;
++  bool geo_follow_proxy = false;
++  bool has_proxy = false;
++};
++
++BASE_EXPORT const Persona& GetPersona();
++
++// Deterministic 64-bit hash of seed + salt + coordinates. Same
++// persona and same input always produce the same value, in every
++// process and every session; a different seed produces an unrelated
++// value. Used for canvas/audio/battery noise.
++BASE_EXPORT uint64_t NoiseHash(uint64_t salt, int64_t x, int64_t y);
++
++// WebGL unmasked strings coherent with the preset GPU, in the ANGLE
++// format stock Chrome on Android reports.
++BASE_EXPORT std::string WebglVendor();
++BASE_EXPORT std::string WebglRenderer();
++
++}  // namespace base::lc
++
++#endif  // BASE_LC_PERSONA_H_
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 7714c85..bba459c 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -251,6 +251,7 @@ found in the LICENSE file.
+     <item type="id" name="icon_row_menu_id" />
+     <item type="id" name="info_menu_id" />
+     <item type="id" name="lens_overlay_menu_id" />
++    <item type="id" name="life_changer_profiles_menu_id" />
+     <item type="id" name="listen_to_feed_id" />
+     <item type="id" name="manage_all_windows_menu_id" />
+     <item type="id" name="manage_extensions_menu_id" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index 9ff37ae..ba1e882 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -3064,6 +3064,18 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+             if (handler.handleMenuOrKeyboardAction(id, fromMenu)) return true;
+         }
+ 
++        // Life Changer: open the profile manager above the browser.
++        // Back returns to the same tab; choosing another profile in
++        // the manager restarts the process as before.
++        if (id == R.id.life_changer_profiles_menu_id) {
++            startActivity(
++                    new Intent(
++                            this,
++                            org.chromium.chrome.browser.lifechanger
++                                    .LcProfileManagerActivity.class));
++            return true;
++        }
++
+         Profile currentProfile = getCurrentTabModel().getProfile();
+         assert currentProfile != null;
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index 608b21d..f373281 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -518,6 +518,11 @@ public final class LcProfiles {
+         } catch (Throwable t) {
+             logCrash(context, "writePersona", t);
+         }
++        try {
++            appendPersonaSwitch(context, profile);
++        } catch (Throwable t) {
++            logCrash(context, "persona switch", t);
++        }
+         try {
+             if (profile.hasProxy()) {
+                 String value = profile.proxyType + "://";
+@@ -537,6 +542,39 @@ public final class LcProfiles {
+         }
+     }
+ 
++    /** Delivers the active persona to native code in every process
++     *  through one command line switch (format documented in
++     *  base/lc_persona.h). Fields are sanitized so a preset or user
++     *  value can never break the framing. */
++    private static void appendPersonaSwitch(Context context, Profile profile) {
++        Preset preset = presetById(context, profile.presetId);
++        String flags = (profile.canvasNoise ? "1" : "0")
++                + (profile.audioNoise ? "1" : "0")
++                + (profile.webrtcGuard ? "1" : "0")
++                + (profile.geoFollowProxy ? "1" : "0");
++        String value = "v1"
++                + ";" + clean(profile.seed)
++                + ";" + clean(preset.model)
++                + ";" + clean(preset.manufacturer)
++                + ";" + clean(preset.androidVersion)
++                + ";" + preset.cores
++                + ";" + preset.deviceMemoryGb
++                + ";" + preset.width
++                + ";" + preset.height
++                + ";" + Math.round(preset.densityDpi / 160.0 * 100.0)
++                + ";" + clean(preset.gpu)
++                + ";" + clean(profile.language)
++                + ";" + clean(profile.timezone)
++                + ";" + flags
++                + ";" + (profile.hasProxy() ? "1" : "0");
++        CommandLine.getInstance().appendSwitchWithValue("lc-persona", value);
++    }
++
++    private static String clean(String value) {
++        if (value == null) return "";
++        return value.replace(';', ' ').replace('=', ' ').trim();
++    }
++
+     private static void writePersona(Context context, Profile profile) {
+         try {
+             Preset preset = presetById(context, profile.presetId);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index e989c89..016bbdb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -345,6 +345,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+             UpdateMenuItemHelper.getInstance(profile).registerObserver(mUpdateStateChangeObserver);
+         }
+ 
++        // Life Changer: back to the profile manager, like GoLogin.
++        modelList.add(buildLifeChangerItem());
++
+         if (isSubmenusEnabled(mContext)) {
+             populatePageModeMenuWithSubmenus(
+                     modelList, currentTab, url, isNativePage, isFileScheme, isContentScheme);
+@@ -815,6 +818,7 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         modelList.add(buildCloseAllTabsItem());
+         if (shouldShowSelectTabsItem()) modelList.add(buildSelectTabsItem());
+         if (shouldShowQuickDeleteItem()) modelList.add(buildQuickDeleteItem());
++        modelList.add(buildLifeChangerItem());
+         modelList.add(buildSettingsItem());
+     }
+ 
+@@ -830,6 +834,7 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         } else {
+             modelList.add(buildNewIncognitoTabItem());
+         }
++        modelList.add(buildLifeChangerItem());
+         modelList.add(buildSettingsItem());
+         if (shouldShowQuickDeleteItem()) modelList.add(buildQuickDeleteItem());
+     }
+@@ -1373,6 +1378,23 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         return new ListItem(AppMenuHandler.AppMenuItemType.STANDARD, model);
+     }
+ 
++    private ListItem buildLifeChangerItem() {
++        PropertyModel model =
++                AppMenuItemUtils.buildBaseModelForTextItem(
++                                getAppMenuItemTheme(),
++                                R.id.life_changer_profiles_menu_id,
++                                isMenuIconAtStart())
++                        .with(AppMenuItemProperties.TITLE, "Life Changer / Profil")
++                        .build();
++        if (shouldShowIconBeforeItem()) {
++            model.set(
++                    AppMenuItemProperties.ICON,
++                    AppCompatResources.getDrawable(mContext, R.mipmap.app_icon));
++            model.set(AppMenuItemProperties.ICON_NO_TINT, true);
++        }
++        return new ListItem(AppMenuHandler.AppMenuItemType.STANDARD, model);
++    }
++
+     private ListItem buildSettingsItem() {
+         return new ListItem(
+                 AppMenuHandler.AppMenuItemType.STANDARD,
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 8a64a3b..ec2e561 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -27,6 +27,7 @@
+ #include "components/prefs/pref_service.h"
+ #include "components/universal_optout/features.h"
+ #include "components/universal_optout/prefs.h"
++#include "base/lc_persona.h"
+ #include "content/public/browser/renderer_preferences_util.h"
+ #include "media/media_buildflags.h"
+ #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
+@@ -170,6 +171,15 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+ 
+   prefs->webrtc_ip_handling_policy = blink::ToWebRTCIPHandlingPolicy(
+       pref_service->GetString(prefs::kWebRTCIPHandlingPolicy));
++  // Life Changer WebRTC guard: with a proxy, only proxied UDP may
++  // carry WebRTC so the real IP cannot leak around it; Direct (or an
++  // external VPN) exposes only the public interface, no local IPs.
++  const base::lc::Persona& lc_persona = base::lc::GetPersona();
++  if (lc_persona.valid && lc_persona.webrtc_guard) {
++    prefs->webrtc_ip_handling_policy = blink::ToWebRTCIPHandlingPolicy(
++        lc_persona.has_proxy ? "disable_non_proxied_udp"
++                             : "default_public_interface_only");
++  }
+ 
+   for (const base::Value& entry :
+        pref_service->GetList(prefs::kWebRTCIPHandlingUrl)) {
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 8332938..c33d6ac 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -15,6 +15,7 @@
+ 
+ #include "base/android/device_info.h"
+ #include "base/command_line.h"
++#include "base/lc_persona.h"
+ #include "base/feature_list.h"
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
+@@ -819,6 +820,11 @@ std::string BuildUnifiedPlatformUserAgentFromProduct(
+ 
+ std::string BuildModelInfo() {
+ #if BUILDFLAG(IS_ANDROID)
++  // Life Changer: Client Hints model (and the non-reduced UA model)
++  // follow the active profile preset.
++  if (base::lc::GetPersona().valid) {
++    return base::lc::GetPersona().model;
++  }
+   // Model information is not exposed on Android desktop unless
+   // kAndroidDesktopUAModel is enabled.
+   if (!base::FeatureList::IsEnabled(blink::features::kAndroidDesktopUAModel) &&
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index a9e7322..b0954fc 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4099,6 +4099,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       network::switches::kForcePermissionPolicyUnloadDefaultEnabled,
+       network::switches::kLocalNetworkAccessPermissionsPolicyDefaultEnabled,
+ 
++      // Life Changer: persona of the active profile.
++      "lc-persona",
+       switches::kWebRtcMaxCaptureFramerate,
+       switches::kEnableLowEndDeviceMode,
+       switches::kDisableLowEndDeviceMode,
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index 83f427c..158084e 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+ 
+ #include "base/feature_list.h"
++#include "base/lc_persona.h"
+ #include "build/build_config.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -90,6 +91,11 @@ unsigned int NavigatorBase::hardwareConcurrency() const {
+ 
+   probe::ApplyHardwareConcurrencyOverride(
+       probe::ToCoreProbeSink(GetExecutionContext()), hardware_concurrency);
++  // Life Changer: core count of the preset device.
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (persona.valid && persona.cores > 0) {
++    return static_cast<unsigned int>(persona.cores);
++  }
+   return hardware_concurrency;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 89ce52f..25cc642 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -31,6 +31,7 @@
+ #include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/lc_persona.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_id_helper.h"
+@@ -1952,7 +1953,11 @@ double LocalDOMWindow::devicePixelRatio() const {
+   if (!GetFrame()) {
+     return 0.0;
+   }
+-
++  // Life Changer: DPR of the preset device.
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (persona.valid && persona.device_pixel_ratio > 0) {
++    return persona.device_pixel_ratio;
++  }
+   return GetFrame()->DevicePixelRatio();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 05fa33e..6331aad 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include "base/lc_persona.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -12,6 +13,13 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  // Life Changer: RAM class of the preset device, capped at 8 like
++  // stock Chrome caps the reported value.
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (persona.valid && persona.device_memory_gb > 0) {
++    return static_cast<float>(
++        persona.device_memory_gb > 8 ? 8 : persona.device_memory_gb);
++  }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third_party/blink/renderer/core/frame/navigator_language.cc
+index a333624..3cab08e 100644
+--- a/third_party/blink/renderer/core/frame/navigator_language.cc
++++ b/third_party/blink/renderer/core/frame/navigator_language.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_language.h"
+ 
++#include "base/lc_persona.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/platform/language.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+@@ -76,7 +77,21 @@ void NavigatorLanguage::EnsureUpdatedLanguage() {
+   }
+ 
+   if (languages_dirty_) {
+-    languages_ = ParseAndSanitize(GetAcceptLanguages());
++    // Life Changer: navigator.language(s) follow the profile.
++    const base::lc::Persona& persona = base::lc::GetPersona();
++    if (persona.valid && !persona.language.empty()) {
++      String language = String::FromUtf8(persona.language);
++      languages_.clear();
++      languages_.push_back(language);
++      if (language.length() > 2) {
++        languages_.push_back(language.Left(2));
++      }
++      if (language != "en-US") {
++        languages_.push_back("en-US");
++      }
++    } else {
++      languages_ = ParseAndSanitize(GetAcceptLanguages());
++    }
+     languages_dirty_ = false;
+   }
+ }
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index ed50289..3bc80e3 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -28,6 +28,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ 
++#include "base/lc_persona.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -175,6 +176,30 @@ gfx::Rect Screen::GetRect(bool available) const {
+   LocalFrame* frame = DomWindow()->GetFrame();
+   const display::ScreenInfo& screen_info = GetScreenInfo();
+   gfx::Rect rect = available ? screen_info.available_rect : screen_info.rect;
++  // Life Changer: screen geometry of the preset device, in CSS
++  // pixels (physical pixels divided by the preset DPR), keeping the
++  // current orientation and the stock available-area inset.
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (persona.valid && persona.width > 0 && persona.height > 0 &&
++      persona.device_pixel_ratio > 0) {
++    int css_width = static_cast<int>(
++        persona.width / persona.device_pixel_ratio + 0.5);
++    int css_height = static_cast<int>(
++        persona.height / persona.device_pixel_ratio + 0.5);
++    if (screen_info.rect.width() > screen_info.rect.height() &&
++        css_width < css_height) {
++      int swap = css_width;
++      css_width = css_height;
++      css_height = swap;
++    }
++    int inset = screen_info.rect.height() -
++                screen_info.available_rect.height();
++    if (inset < 0) {
++      inset = 0;
++    }
++    return gfx::Rect(0, 0, css_width,
++                     available ? css_height - inset : css_height);
++  }
+   if (frame->GetSettings()->GetReportScreenSizeInPhysicalPixelsQuirk())
+     return gfx::ScaleToRoundedRect(rect, screen_info.device_scale_factor);
+   if (frame->GetDocument() && frame->GetDocument()->TextScaleMetaTagPresent()) {
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+index 270c78b..ac3127e 100644
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/timezone/timezone_controller.h"
+ 
+ #include "base/command_line.h"
++#include "base/lc_persona.h"
+ #include "base/feature_list.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+@@ -257,6 +258,18 @@ void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
+   // override is removed.
+   instance().host_timezone_id_ = timezone_id;
+ 
++  // Life Changer: Intl/Date follow the profile timezone. The host
++  // timezone is still remembered above, and the existing ICU+V8
++  // notification path applies the persona zone to main thread and
++  // workers.
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (persona.valid && !persona.timezone.empty() &&
++      !HasTimeZoneOverride()) {
++    if (SetIcuTimeZoneAndNotifyV8(
++            String::FromUtf8(persona.timezone))) {
++      return;
++    }
++  }
+   if (!HasTimeZoneOverride())
+     SetIcuTimeZoneAndNotifyV8(timezone_id);
+ }
+diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/third_party/blink/renderer/modules/battery/battery_manager.cc
+index 51cdc75..08325d4 100644
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ 
++#include "base/lc_persona.h"
++#include "base/time/time.h"
++
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+@@ -100,6 +103,23 @@ void BatteryManager::DidUpdateData() {
+ 
+   BatteryStatus old_status = battery_status_;
+   battery_status_ = *battery_dispatcher_->LatestData();
++  // Life Changer: stable per-profile battery reading derived from
++  // the seed, so profiles do not share the host battery fingerprint.
++  if (base::lc::GetPersona().valid) {
++    double level =
++        0.35 + (base::lc::NoiseHash(0xba77e17ull, 0, 0) % 60) / 100.0;
++    bool charging = (base::lc::NoiseHash(0xba77e18ull, 0, 0) % 4) == 0;
++    battery_status_ = BatteryStatus(
++        charging,
++        charging ? base::Seconds(1800)
++                 : base::TimeDelta::Max(),
++        charging ? base::TimeDelta::Max()
++                 : base::Seconds(
++                       7200 + static_cast<int64_t>(
++                                  base::lc::NoiseHash(0xba77e19ull, 0, 0) %
++                                  14400)),
++        level);
++  }
+ 
+   if (battery_property_->GetState() == BatteryProperty::kPending) {
+     battery_property_->Resolve(this);
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index aa563c4..9425c00 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -16,6 +16,7 @@
+ #include <utility>
+ 
+ #include "base/byte_size.h"
++#include "base/lc_persona.h"
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
+@@ -1516,6 +1517,41 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+       SkIRect bounds =
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
++    } else {
++      // Life Changer canvas noise on the readback copy, using the
++      // same seed+absolute-coordinate hash as the encode path so
++      // getImageData and toDataURL agree.
++      const base::lc::Persona& persona = base::lc::GetPersona();
++      if (persona.valid && persona.canvas_noise &&
++          image_data_pixmap.addr() &&
++          (image_data_pixmap.colorType() == kRGBA_8888_SkColorType ||
++           image_data_pixmap.colorType() == kBGRA_8888_SkColorType)) {
++        for (int y = 0; y < image_data_pixmap.height(); ++y) {
++          uint8_t* row = static_cast<uint8_t*>(
++                             image_data_pixmap.writable_addr()) +
++                         y * image_data_pixmap.rowBytes();
++          for (int x = 0; x < image_data_pixmap.width(); ++x) {
++            uint8_t* pixel = row + x * 4;
++            if (pixel[3] == 0) {
++              continue;
++            }
++            uint64_t hash =
++                base::lc::NoiseHash(0xca11a5ull, sx + x, sy + y);
++            for (int channel = 0; channel < 3; ++channel) {
++              int delta =
++                  static_cast<int>((hash >> (channel * 8)) & 1) ? 1 : -1;
++              int value = static_cast<int>(pixel[channel]) + delta;
++              if (value < 0) {
++                value = 0;
++              }
++              if (value > 255) {
++                value = 255;
++              }
++              pixel[channel] = static_cast<uint8_t>(value);
++            }
++          }
++        }
++      }
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 3200c45..7f15776 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -28,6 +28,7 @@
+ #include <optional>
+ 
+ #include "base/metrics/histogram_functions.h"
++#include "base/lc_persona.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "media/base/audio_glitch_info.h"
+@@ -577,6 +578,32 @@ void OfflineAudioContext::OnChunkRendered() {
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+ 
+   CHECK(rendered_buffer);
++  // Life Changer audio noise: perturb the rendered chunk once,
++  // before JS can see it, so promise/event/getChannelData agree.
++  if (base::lc::GetPersona().valid &&
++      base::lc::GetPersona().audio_noise) {
++    for (unsigned channel = 0;
++         channel < rendered_buffer->numberOfChannels(); ++channel) {
++      auto data = rendered_buffer->getChannelData(channel);
++      if (!data.Get()) {
++        continue;
++      }
++      base::span<float> samples = data.Get()->AsSpan();
++      for (size_t i = 0; i < samples.size(); ++i) {
++        if (samples[i] != 0) {
++          double factor =
++              1.0 + (static_cast<int>(base::lc::NoiseHash(
++                                          0xa0d11ull,
++                                          static_cast<int64_t>(i),
++                                          static_cast<int64_t>(channel)) %
++                                      2001) -
++                     1000) /
++                        100000.0;
++          samples[i] = static_cast<float>(samples[i] * factor);
++        }
++      }
++    }
++  }
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index 3a6e46a..4cc196c 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -32,6 +32,7 @@
+ #include <complex>
+ 
+ #include "base/compiler_specific.h"
++#include "base/lc_persona.h"
+ #include "media/base/audio_bus.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
+@@ -126,7 +127,18 @@ void RealtimeAnalyser::GetFloatFrequencyData(DOMFloat32Array* destination_array,
+   if (len > 0) {
+     base::span<float> destination = destination_array->AsSpan();
+     for (unsigned i = 0; i < len; ++i) {
+-      const float linear_value = magnitude_buffer_[i];
++      float linear_value = magnitude_buffer_[i];
++      // Life Changer audio noise: deterministic per-seed factor per
++      // bin, identical in the float and byte paths.
++      if (base::lc::GetPersona().valid &&
++          base::lc::GetPersona().audio_noise && linear_value > 0) {
++        double factor = 1.0 + (static_cast<int>(
++                                   base::lc::NoiseHash(0xa0d10ull, i, 0) %
++                                   2001) -
++                               1000) /
++                                  100000.0;
++        linear_value = static_cast<float>(linear_value * factor);
++      }
+       const double db_mag = audio_utilities::LinearToDecibels(linear_value);
+       destination[i] = static_cast<float>(db_mag);
+     }
+@@ -159,7 +171,18 @@ void RealtimeAnalyser::GetByteFrequencyData(DOMUint8Array* destination_array,
+ 
+     base::span<unsigned char> destination = destination_array->AsSpan();
+     for (unsigned i = 0; i < len; ++i) {
+-      const float linear_value = magnitude_buffer_[i];
++      float linear_value = magnitude_buffer_[i];
++      // Life Changer audio noise: deterministic per-seed factor per
++      // bin, identical in the float and byte paths.
++      if (base::lc::GetPersona().valid &&
++          base::lc::GetPersona().audio_noise && linear_value > 0) {
++        double factor = 1.0 + (static_cast<int>(
++                                   base::lc::NoiseHash(0xa0d10ull, i, 0) %
++                                   2001) -
++                               1000) /
++                                  100000.0;
++        linear_value = static_cast<float>(linear_value * factor);
++      }
+       const double db_mag = audio_utilities::LinearToDecibels(linear_value);
+ 
+       // The range m_minDecibels to m_maxDecibels will be scaled to byte values
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index afc9879..108f47a 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -31,6 +31,7 @@
+ #include <utility>
+ 
+ #include "base/bit_cast.h"
++#include "base/lc_persona.h"
+ #include "base/byte_size.h"
+ #include "base/compiler_specific.h"
+ #include "base/feature_list.h"
+@@ -4355,6 +4356,13 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        // Life Changer: renderer string of the preset GPU.
++        if (base::lc::GetPersona().valid &&
++            !base::lc::WebglRenderer().empty()) {
++          return WebGLAny(
++              script_state,
++              String::FromUtf8(base::lc::WebglRenderer()));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+@@ -4364,6 +4372,12 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        // Life Changer: vendor string of the preset GPU.
++        if (base::lc::GetPersona().valid &&
++            !base::lc::GetPersona().gpu.empty()) {
++          return WebGLAny(script_state,
++                          String::FromUtf8(base::lc::WebglVendor()));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index 5d35a35..1e97596 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ 
++#include "base/lc_persona.h"
++
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+@@ -97,6 +99,13 @@ GPUAdapter::GPUAdapter(
+ 
+   vendor_ = String::FromUtf8(info.vendor);
+   architecture_ = String::FromUtf8(info.architecture);
++  // Life Changer: WebGPU adapter identity coherent with the preset
++  // GPU and the WebGL strings.
++  if (base::lc::GetPersona().valid &&
++      !base::lc::GetPersona().gpu.empty()) {
++    vendor_ = String::FromUtf8(base::lc::WebglVendor());
++    architecture_ = String::FromUtf8(base::lc::GetPersona().gpu);
++  }
+   if (info.deviceID <= 0xffff) {
+     device_ = Format("0x{:04x}", info.deviceID);
+   } else {
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index 0e1e1c8..6654eb6 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -34,6 +34,7 @@
+ #include <utility>
+ 
+ #include "base/check_op.h"
++#include "base/lc_persona.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_view_util.h"
+@@ -296,6 +297,30 @@ sk_sp<SkTypeface> FontCache::CreateTypeface(
+   // convert the name to utf8
+   name = family.Utf8();
+ 
++#if BUILDFLAG(IS_ANDROID)
++  // Life Changer font guard: only stock Android families resolve
++  // for web content, so OEM/vendor fonts on the host cannot be
++  // probed to identify the real device. Generic families, Roboto,
++  // the Noto families and the last-resort names always pass.
++  if (base::lc::GetPersona().valid && !name.empty()) {
++    auto lc_starts_with = [&name](const char* prefix) {
++      return name.rfind(prefix, 0) == 0;
++    };
++    bool lc_allowed =
++        lc_starts_with("Roboto") || lc_starts_with("Noto") ||
++        lc_starts_with("Droid") || lc_starts_with("Cutive") ||
++        name == "sans-serif" || name == "serif" || name == "monospace" ||
++        name == "sans" || name == "Arial" || name == "cursive" ||
++        name == "fantasy" || name == "system-ui" ||
++        name == "ui-sans-serif" || name == "ui-serif" ||
++        name == "ui-monospace" || name == "ui-rounded" ||
++        name == "emoji" || name == "math" || name == "fangsong";
++    if (!lc_allowed) {
++      return nullptr;
++    }
++  }
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+   // If this is a locale-specific family, try looking up locale-specific
+   // typeface first.
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index 8f1c028..75128d5 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -33,6 +33,7 @@
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
+ 
+ #include "base/compiler_specific.h"
++#include "base/lc_persona.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/types/optional_util.h"
+@@ -46,6 +47,52 @@
+ #include "ui/gfx/skia_span_util.h"
+ 
+ namespace blink {
++namespace {
++
++// Life Changer canvas noise: returns a perturbed copy of |pixmap|
++// (deterministic per seed and absolute pixel coordinate, +-1 on
++// colour channels of opaque pixels only), or an empty pixmap when
++// the persona/toggle is off or the format is not 8-bit RGBA/BGRA.
++// The original snapshot pixels are never mutated.
++SkPixmap LcPerturbedPixmap(const SkPixmap& pixmap,
++                           std::vector<uint8_t>* storage) {
++  const base::lc::Persona& persona = base::lc::GetPersona();
++  if (!persona.valid || !persona.canvas_noise || !pixmap.addr() ||
++      (pixmap.colorType() != kRGBA_8888_SkColorType &&
++       pixmap.colorType() != kBGRA_8888_SkColorType)) {
++    return SkPixmap();
++  }
++  size_t size = pixmap.computeByteSize();
++  if (size == 0 || size == SIZE_MAX) {
++    return SkPixmap();
++  }
++  storage->assign(static_cast<const uint8_t*>(pixmap.addr()),
++                  static_cast<const uint8_t*>(pixmap.addr()) + size);
++  for (int y = 0; y < pixmap.height(); ++y) {
++    uint8_t* row = storage->data() + y * pixmap.rowBytes();
++    for (int x = 0; x < pixmap.width(); ++x) {
++      uint8_t* pixel = row + x * 4;
++      if (pixel[3] == 0) {
++        continue;
++      }
++      uint64_t hash = base::lc::NoiseHash(0xca11a5ull, x, y);
++      for (int channel = 0; channel < 3; ++channel) {
++        int delta = static_cast<int>((hash >> (channel * 8)) & 1) ? 1 : -1;
++        int value = static_cast<int>(pixel[channel]) + delta;
++        if (value < 0) {
++          value = 0;
++        }
++        if (value > 255) {
++          value = 255;
++        }
++        pixel[channel] = static_cast<uint8_t>(value);
++      }
++    }
++  }
++  return SkPixmap(pixmap.info(), storage->data(), pixmap.rowBytes());
++}
++
++}  // namespace
+ 
+ ImageDataBuffer::ImageDataBuffer(scoped_refptr<StaticBitmapImage> image) {
+   if (!image)
+@@ -151,9 +198,11 @@ bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,
+                                   Vector<unsigned char>* encoded_image) const {
+   std::optional<skhdr::Metadata> hdr_metadata =
+       ImageEncoderUtils::ToSkHdrMetadata(hdr_metadata_);
+-  return ImageEncoder::Encode(encoded_image, pixmap_,
+-                              base::OptionalToPtr(hdr_metadata), mime_type,
+-                              quality);
++  std::vector<uint8_t> lc_storage;
++  SkPixmap lc_pixmap = LcPerturbedPixmap(pixmap_, &lc_storage);
++  return ImageEncoder::Encode(
++      encoded_image, lc_pixmap.addr() ? lc_pixmap : pixmap_,
++      base::OptionalToPtr(hdr_metadata), mime_type, quality);
+ }
+ 
+ String ImageDataBuffer::ToDataURL(const ImageEncodingMimeType mime_type,
+@@ -162,8 +211,12 @@ String ImageDataBuffer::ToDataURL(const ImageEncodingMimeType mime_type,
+   Vector<unsigned char> result;
+   std::optional<skhdr::Metadata> hdr_metadata =
+       ImageEncoderUtils::ToSkHdrMetadata(hdr_metadata_);
+-  if (!ImageEncoder::Encode(&result, pixmap_, base::OptionalToPtr(hdr_metadata),
+-                            mime_type, quality)) {
++  std::vector<uint8_t> lc_storage;
++  SkPixmap lc_pixmap = LcPerturbedPixmap(pixmap_, &lc_storage);
++  if (!ImageEncoder::Encode(&result,
++                            lc_pixmap.addr() ? lc_pixmap : pixmap_,
++                            base::OptionalToPtr(hdr_metadata), mime_type,
++                            quality)) {
+     return "data:,";
+   }
+   return StrCat({"data:", ImageEncoderUtils::MimeTypeName(mime_type),
