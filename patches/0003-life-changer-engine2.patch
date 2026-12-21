@@ -400,7 +400,7 @@ new file mode 100644
 index 0000000..e38880d
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,659 @@
 +// Copyright 2026 The Life Changer Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -430,6 +430,7 @@ index 0000000..e38880d
 +import java.util.ArrayList;
 +import java.util.List;
 +import java.util.Locale;
++import java.util.concurrent.atomic.AtomicBoolean;
 +
 +/**
 + * Life Changer automation: scenario step runner + shared profile
@@ -475,8 +476,12 @@ index 0000000..e38880d
 +    private static final long TAB_WAIT_TIMEOUT_MS = 45000L;
 +
 +    private static boolean sCallbacksRegistered;
-+    private static boolean sRunning;
-+    private static WeakReference<Activity> sBrowserActivity;
++    // AtomicBoolean: volatile visibility across threads (local API
++    // thread reads isScenarioRunning) plus CAS claim in onResumed so
++    // two resumes cannot both start a scenario.
++    private static final AtomicBoolean sRunning =
++            new AtomicBoolean(false);
++    private static volatile WeakReference<Activity> sBrowserActivity;
 +    private static final Handler sHandler =
 +            new Handler(Looper.getMainLooper());
 +
@@ -525,7 +530,7 @@ index 0000000..e38880d
 +    }
 +
 +    public static boolean isScenarioRunning() {
-+        return sRunning;
++        return sRunning.get();
 +    }
 +
 +    // ---------- queue + launch ----------
@@ -605,44 +610,64 @@ index 0000000..e38880d
 +    // ---------- runner ----------
 +
 +    private static void onResumed(Activity activity) {
-+        // The manager itself has no getActivityTab(); only browser
-+        // activities (ChromeTabbedActivity & friends) do.
-+        if (!hasMethod(activity, "getActivityTab")) return;
-+        sBrowserActivity = new WeakReference<>(activity);
-+        if (sRunning) return;
-+        Context context = activity.getApplicationContext();
-+        File pendingFile = new File(LcProfiles.dir(context), PENDING_FILE);
-+        String text = LcProfiles.readFile(pendingFile);
-+        if (text.isEmpty()) return;
-+        // Consume first: a crash mid-run must not replay the
-+        // scenario on every resume.
-+        LcProfiles.writeFile(pendingFile, "");
++        // Lifecycle callback: must never crash the browser, whatever
++        // the pending file or reflected APIs do.
 +        try {
-+            JSONObject pending = new JSONObject(text);
-+            long age = System.currentTimeMillis()
-+                    - pending.optLong("queuedAt", 0);
-+            if (age < 0 || age > PENDING_MAX_AGE_MS) {
-+                log(context, "pending scenario kedaluwarsa, dibuang");
-+                return;
++            // The manager itself has no getActivityTab(); only browser
++            // activities (ChromeTabbedActivity & friends) do.
++            if (!hasMethod(activity, "getActivityTab")) return;
++            sBrowserActivity = new WeakReference<>(activity);
++            // Claim atomically before consuming the pending file: a
++            // second resume (or a scenario already running) must not
++            // consume or double-start it.
++            if (!sRunning.compareAndSet(false, true)) return;
++            boolean handedOff = false;
++            try {
++                Context context = activity.getApplicationContext();
++                File pendingFile =
++                        new File(LcProfiles.dir(context), PENDING_FILE);
++                String text = LcProfiles.readFile(pendingFile);
++                if (text.isEmpty()) return;
++                // Consume first: a crash mid-run must not replay the
++                // scenario on every resume.
++                LcProfiles.writeFile(pendingFile, "");
++                JSONObject pending = new JSONObject(text);
++                long age = System.currentTimeMillis()
++                        - pending.optLong("queuedAt", 0);
++                if (age < 0 || age > PENDING_MAX_AGE_MS) {
++                    log(context, "pending scenario kedaluwarsa, dibuang");
++                    return;
++                }
++                String profileId = pending.optString("profileId", "");
++                if (!profileId.isEmpty()
++                        && !profileId.equals(
++                                LcProfiles.activeId(context))) {
++                    log(context,
++                            "pending scenario untuk profil lain, dibuang");
++                    return;
++                }
++                List<String> steps = expandSteps(
++                        pending.optString("steps", ""));
++                if (steps.isEmpty()) return;
++                log(context, "mulai scenario \""
++                        + pending.optString("name", "") + "\" ("
++                        + steps.size() + " langkah)");
++                waitForTab(context, steps, 0,
++                        System.currentTimeMillis()
++                                + TAB_WAIT_TIMEOUT_MS);
++                // Runner now owns sRunning (waitForTab/runStep clear
++                // it on completion or failure).
++                handedOff = true;
++            } catch (Throwable t) {
++                try {
++                    LcProfiles.logCrash(activity.getApplicationContext(),
++                            "scenario start", t);
++                } catch (Throwable ignored) {
++                }
++            } finally {
++                if (!handedOff) sRunning.set(false);
 +            }
-+            String profileId = pending.optString("profileId", "");
-+            if (!profileId.isEmpty()
-+                    && !profileId.equals(LcProfiles.activeId(context))) {
-+                log(context, "pending scenario untuk profil lain, dibuang");
-+                return;
-+            }
-+            List<String> steps = expandSteps(
-+                    pending.optString("steps", ""));
-+            if (steps.isEmpty()) return;
-+            sRunning = true;
-+            log(context, "mulai scenario \""
-+                    + pending.optString("name", "") + "\" ("
-+                    + steps.size() + " langkah)");
-+            waitForTab(context, steps, 0,
-+                    System.currentTimeMillis() + TAB_WAIT_TIMEOUT_MS);
-+        } catch (Throwable t) {
-+            sRunning = false;
-+            LcProfiles.logCrash(context, "scenario start", t);
++        } catch (Throwable ignored) {
 +        }
 +    }
 +
@@ -706,29 +731,51 @@ index 0000000..e38880d
 +
 +    private static void waitForTab(Context context, List<String> steps,
 +            int index, long deadlineMs) {
-+        Object tab = currentTab();
-+        boolean ready = tab != null && webContents(tab) != null
-+                && !isLoading(tab);
-+        if (ready || System.currentTimeMillis() > deadlineMs) {
-+            runStep(context, steps, index);
-+            return;
++        try {
++            Object tab = currentTab();
++            boolean ready = tab != null && webContents(tab) != null
++                    && !isLoading(tab);
++            if (ready || System.currentTimeMillis() > deadlineMs) {
++                runStep(context, steps, index);
++                return;
++            }
++            sHandler.postDelayed(
++                    () -> waitForTab(context, steps, index, deadlineMs),
++                    700);
++        } catch (Throwable t) {
++            // Never leave sRunning stuck true: that would block every
++            // later scenario until process restart.
++            sRunning.set(false);
++            log(context, "scenario berhenti: " + t.getMessage());
 +        }
-+        sHandler.postDelayed(
-+                () -> waitForTab(context, steps, index, deadlineMs),
-+                700);
 +    }
 +
 +    private static void runStep(Context context, List<String> steps,
 +            int index) {
 +        if (index >= steps.size()) {
-+            sRunning = false;
++            sRunning.set(false);
 +            log(context, "scenario selesai");
 +            return;
 +        }
-+        String line = steps.get(index);
-+        String lower = line.toLowerCase(Locale.ROOT);
-+        Runnable next = () -> sHandler.postDelayed(
-+                () -> runStep(context, steps, index + 1), STEP_GAP_MS);
++        final String line;
++        final String lower;
++        try {
++            line = steps.get(index);
++            lower = line.toLowerCase(Locale.ROOT);
++        } catch (Throwable t) {
++            sRunning.set(false);
++            log(context, "scenario berhenti: " + t.getMessage());
++            return;
++        }
++        Runnable next = () -> {
++            try {
++                sHandler.postDelayed(
++                        () -> runStep(context, steps, index + 1),
++                        STEP_GAP_MS);
++            } catch (Throwable t) {
++                sRunning.set(false);
++            }
++        };
 +        try {
 +            if (lower.startsWith("tunggu ")) {
 +                double seconds = parseSeconds(
@@ -933,11 +980,15 @@ index 0000000..e38880d
 +     * cannot stall the scenario forever.
 +     */
 +    private static void evalJs(String script, JsResult callback) {
-+        final boolean[] done = {false};
++        // One-shot completion: result, timeout and failure race on
++        // this CAS, so callback.onResult fires exactly once.
++        final AtomicBoolean done = new AtomicBoolean(false);
 +        Runnable finish = () -> {
-+            if (!done[0]) {
-+                done[0] = true;
-+                callback.onResult(null);
++            if (done.compareAndSet(false, true)) {
++                try {
++                    callback.onResult(null);
++                } catch (Throwable ignored) {
++                }
 +            }
 +        };
 +        try {
@@ -951,33 +1002,48 @@ index 0000000..e38880d
 +                    "org.chromium.content_public.browser"
 +                            + ".JavaScriptCallback");
 +            InvocationHandler handler = (proxy, method, args) -> {
-+                if ("toString".equals(method.getName())) {
-+                    return "LcJsCallback";
-+                }
-+                if ("hashCode".equals(method.getName())) {
-+                    return System.identityHashCode(proxy);
-+                }
-+                if ("equals".equals(method.getName())) {
-+                    return proxy == (args == null ? null : args[0]);
-+                }
-+                if ("handleJavaScriptResult".equals(method.getName())
-+                        && !done[0]) {
-+                    done[0] = true;
-+                    Object result = args != null && args.length > 0
-+                            ? args[0] : null;
-+                    callback.onResult(
-+                            result == null ? null : result.toString());
++                try {
++                    if ("toString".equals(method.getName())) {
++                        return "LcJsCallback";
++                    }
++                    if ("hashCode".equals(method.getName())) {
++                        return System.identityHashCode(proxy);
++                    }
++                    if ("equals".equals(method.getName())) {
++                        return proxy == (args == null ? null : args[0]);
++                    }
++                    if ("handleJavaScriptResult".equals(method.getName())
++                            && done.compareAndSet(false, true)) {
++                        sHandler.removeCallbacks(finish);
++                        Object result = args != null && args.length > 0
++                                ? args[0] : null;
++                        try {
++                            callback.onResult(result == null
++                                    ? null : result.toString());
++                        } catch (Throwable ignored) {
++                        }
++                    }
++                } catch (Throwable ignored) {
 +                }
 +                return null;
 +            };
 +            Object jsCallback = Proxy.newProxyInstance(
 +                    callbackClass.getClassLoader(),
 +                    new Class<?>[] {callbackClass}, handler);
-+            call(contents, "evaluateJavaScriptForTests",
-+                    new Class<?>[] {String.class, callbackClass},
-+                    script, jsCallback);
++            // Arm the timeout BEFORE dispatch: if the reflective call
++            // throws, blocks, or the page never answers, finish still
++            // runs and the scenario cannot stall forever.
 +            sHandler.postDelayed(finish, JS_TIMEOUT_MS);
++            try {
++                call(contents, "evaluateJavaScriptForTests",
++                        new Class<?>[] {String.class, callbackClass},
++                        script, jsCallback);
++            } catch (Throwable t) {
++                sHandler.removeCallbacks(finish);
++                finish.run();
++            }
 +        } catch (Throwable t) {
++            sHandler.removeCallbacks(finish);
 +            finish.run();
 +        }
 +    }
@@ -3001,21 +3067,23 @@ diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/p
 index 5683a13..9798a06 100644
 --- a/chrome/browser/profiles/profile_impl.cc
 +++ b/chrome/browser/profiles/profile_impl.cc
-@@ -19,6 +19,9 @@
+@@ -19,6 +19,10 @@
  #include "base/files/file_util.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
 +#include "base/json/json_reader.h"
 +#include "base/json/json_writer.h"
++#include "base/memory/ref_counted.h"
 +#include "base/values.h"
  #include "base/functional/callback_helpers.h"
  #include "base/logging.h"
  #include "base/memory/ptr_util.h"
-@@ -183,6 +186,12 @@
+@@ -183,6 +187,13 @@
  #include "content/public/common/content_constants.h"
  #include "extensions/buildflags/buildflags.h"
  #include "mojo/public/cpp/bindings/pending_remote.h"
 +#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_access_result.h"
 +#include "net/cookies/cookie_constants.h"
 +#include "net/cookies/cookie_options.h"
 +#include "net/cookies/cookie_util.h"
@@ -3024,7 +3092,7 @@ index 5683a13..9798a06 100644
  #include "mojo/public/cpp/bindings/self_owned_receiver.h"
  #include "pdf/buildflags.h"
  #include "printing/buildflags/buildflags.h"
-@@ -357,6 +366,239 @@ GetTestingCloudPolicyManagerFactory() {
+@@ -357,6 +368,314 @@ GetTestingCloudPolicyManagerFactory() {
  }
  #endif
  
@@ -3037,11 +3105,15 @@ index 5683a13..9798a06 100644
 +// Here, once the profile exists, each cookie is set through the
 +// profile's own network::mojom::CookieManager (the real cookie store;
 +// Android WebView's android.webkit.CookieManager is a different store
-+// and is deliberately not used), the done marker is written so the same
-+// import is not re-injected on the next launch, and the pending file is
-+// deleted. A dump of the store is written to lc_cookies_export.json for
-+// the manager's export. Everything is guarded: any failure leaves the
-+// stock profile untouched. Only Life Changer profile directories
++// and is deliberately not used). The done marker is written and the
++// pending file deleted ONLY after every SetCanonicalCookie callback
++// reports CookieInclusionStatus IsInclude; any exclusion (or a dead
++// pipe / process death before the callbacks) keeps the pending file
++// and no marker, so the import retries on the next launch instead of
++// being silently lost. A dump of the store is written to
++// lc_cookies_export.json for the manager's export. Everything is
++// guarded: any failure leaves the stock profile untouched. Only Life
++// Changer profile directories
 +// (app_lc_*) are considered, so system/guest/desktop profiles no-op.
 +
 +base::FilePath LcProfileDataDir(const base::FilePath& profile_path) {
@@ -3150,6 +3222,61 @@ index 5683a13..9798a06 100644
 +      base::BindOnce(&LcWriteFileBlocking, export_path, std::move(json)));
 +}
 +
++// Completion state for one cookie import. Ref-counted because each
++// SetCanonicalCookie callback (BindOnce below) holds a reference; the
++// last callback decides whether the import is done. Callbacks run on
++// the sequence the CookieManager pipe is bound to (browser UI thread
++// for GetCookieManagerForBrowserProcess), same sequence that
++// dispatched them, so plain fields need no lock.
++struct LcCookieInjectState : public base::RefCounted<LcCookieInjectState> {
++  LcCookieInjectState(base::FilePath data_dir_in, std::string sha_in,
++                      base::FilePath pending_in)
++      : data_dir(std::move(data_dir_in)),
++        sha(std::move(sha_in)),
++        pending(std::move(pending_in)) {}
++
++  base::FilePath data_dir;
++  std::string sha;
++  base::FilePath pending;
++  size_t remaining = 0;
++  bool all_included = true;
++
++ private:
++  friend class base::RefCounted<LcCookieInjectState>;
++  ~LcCookieInjectState() = default;
++};
++
++void LcFinishCookieInjectBlocking(base::FilePath data_dir, std::string sha,
++                                  base::FilePath pending) {
++  if (!sha.empty()) {
++    base::WriteFile(data_dir.AppendASCII("lc_cookies_done.txt"), sha);
++  }
++  base::DeleteFile(pending);
++}
++
++void LcOnCookieSet(scoped_refptr<LcCookieInjectState> state,
++                   net::CookieAccessResult result) {
++  if (!result.status.IsInclude()) {
++    state->all_included = false;
++  }
++  if (--state->remaining != 0) {
++    return;
++  }
++  if (!state->all_included) {
++    // At least one cookie was excluded: write no marker and keep the
++    // pending file, so the whole import retries next launch. Cookies
++    // that did include are re-set idempotently (same name/domain/path
++    // overwrites itself) on that retry.
++    return;
++  }
++  base::ThreadPool::PostTask(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++      base::BindOnce(&LcFinishCookieInjectBlocking, state->data_dir,
++                     state->sha, state->pending));
++}
++
 +void LcInjectCookiesAndDump(content::StoragePartition* partition,
 +                            const base::FilePath& profile_path) {
 +  if (!partition) {
@@ -3177,6 +3304,7 @@ index 5683a13..9798a06 100644
 +      const base::DictValue& root = parsed->GetDict();
 +      std::string sha = LcJsonString(root, "sha256");
 +      const base::ListValue* cookies = root.FindList("cookies");
++      std::vector<std::pair<net::CanonicalCookie, GURL>> to_inject;
 +      if (cookies) {
 +        base::Time now = base::Time::Now();
 +        size_t count = 0;
@@ -3239,19 +3367,34 @@ index 5683a13..9798a06 100644
 +          if (!cookie || !cookie->IsCanonical()) {
 +            continue;
 +          }
-+          cookie_manager->SetCanonicalCookie(
-+              *cookie, url, net::CookieOptions::MakeAllInclusive(),
-+              network::mojom::CookieManager::SetCanonicalCookieCallback());
++          to_inject.emplace_back(*cookie, url);
 +        }
 +      }
-+      // Mark this exact import injected (idempotent re-runs only happen
-+      // if the process died before this point, and re-setting the same
-+      // name/domain/path simply overwrites itself).
-+      ScopedAllowBlockingForProfile allow_blocking;
-+      if (!sha.empty()) {
-+        base::WriteFile(data_dir.AppendASCII("lc_cookies_done.txt"), sha);
++      // Dispatch only now that the full set is known, so
++      // state->remaining is exact before any callback can run. The
++      // done marker + pending deletion happen in LcOnCookieSet, only
++      // if every callback reports IsInclude; an exclusion keeps the
++      // pending file for retry on the next launch.
++      auto state = base::MakeRefCounted<LcCookieInjectState>(data_dir, sha,
++                                                             pending);
++      state->remaining = to_inject.size();
++      if (to_inject.empty()) {
++        // Nothing dispatchable (no cookies list, or every entry
++        // invalid/expired): vacuously all-included. Finish so the
++        // pending file does not retry forever.
++        base::ThreadPool::PostTask(
++            FROM_HERE,
++            {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++             base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++            base::BindOnce(&LcFinishCookieInjectBlocking, data_dir, sha,
++                           pending));
++      } else {
++        for (const auto& [cookie, url] : to_inject) {
++          cookie_manager->SetCanonicalCookie(
++              cookie, url, net::CookieOptions::MakeAllInclusive(),
++              base::BindOnce(&LcOnCookieSet, state));
++        }
 +      }
-+      base::DeleteFile(pending);
 +    }
 +  }
 +  // Refresh the export dump from the real store. Mojo ordering on this
@@ -3264,7 +3407,7 @@ index 5683a13..9798a06 100644
  }  // namespace
  
  // static
-@@ -859,6 +1101,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+@@ -859,6 +1178,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
    auto* db_provider = GetDefaultStoragePartition()->GetProtoDatabaseProvider();
    key_->SetProtoDatabaseProvider(db_provider);
  

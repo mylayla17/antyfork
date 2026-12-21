@@ -1,0 +1,3801 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+index e38880d..b7227fa 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+@@ -156,12 +156,28 @@ public final class LcAutomation {
+     public static String launchProfile(Context context,
+             LcProfiles.Profile profile, String url) {
+         try {
++            // Same fail-closed rule as the manager: never launch a
++            // proxy profile whose config is broken into a silent
++            // direct session.
++            String proxyError = LcProfiles.proxyConfigError(profile);
++            if (proxyError != null) {
++                return "error: proxy tidak siap: " + proxyError;
++            }
+             String activeId = LcProfiles.activeId(context);
+-            if (profile.id.equals(activeId)) {
++            if (profile.id.equals(activeId)
++                    && !LcProfiles.isRestartNeeded(context, profile.id)) {
+                 context.startActivity(browserIntent(context, url));
+                 return "opened";
+             }
+-            LcProfiles.setActiveId(context, profile.id);
++            // Same profile but settings changed since this process
++            // started (or a different profile): stop the old
++            // forwarder/credentials before switching, then restart
++            // so the new config is what applyStartup installs.
++            LcProxyForwarder.stop();
++            if (!LcProfiles.setActiveId(context, profile.id)) {
++                return "error: gagal menyimpan profil aktif";
++            }
++            LcProfiles.markRestartNeeded(context, profile.id);
+             Intent restart = Intent.makeRestartActivityTask(
+                     new ComponentName(context.getPackageName(),
+                             "com.google.android.apps.chrome.Main"));
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java
+index 5ac6187..5eba53b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcBackupCrypto.java
+@@ -18,10 +18,11 @@ import javax.crypto.spec.PBEKeySpec;
+ import javax.crypto.spec.SecretKeySpec;
+ 
+ /**
+- * Encrypted team-sync backup envelope: the plain backup JSON from
+- * LcProfiles.exportBackup() encrypted with AES-256-GCM under a key
+- * derived from a user password via PBKDF2-HmacSHA256 (120k rounds,
+- * random 16-byte salt, random 12-byte IV per export). The envelope
++ * Encrypted team-sync backup envelope: the backup JSON from
++ * LcProfiles.exportBackup(context, true) encrypted with AES-256-GCM
++ * under a key derived from a user password via PBKDF2-HmacSHA256
++ * (600k rounds for new exports, random 16-byte salt, random 12-byte
++ * IV per export). The envelope
+  * is plain JSON so it stays easy to audit and to move between
+  * devices; without the password it reveals nothing but its size.
+  * GCM authentication makes a wrong password or a tampered file
+@@ -30,7 +31,10 @@ import javax.crypto.spec.SecretKeySpec;
+ public final class LcBackupCrypto {
+     private LcBackupCrypto() {}
+ 
+-    private static final int ITERATIONS = 120000;
++    private static final int ITERATIONS = 600000;
++    private static final int MIN_ITERATIONS = 100000;
++    private static final int MAX_ITERATIONS = 2000000;
++    private static final int MAX_DATA_BYTES = 32 * 1024 * 1024;
+     private static final int KEY_BITS = 256;
+     private static final int GCM_TAG_BITS = 128;
+ 
+@@ -46,8 +50,13 @@ public final class LcBackupCrypto {
+         }
+     }
+ 
+-    /** Returns the envelope text, or "" on failure. */
++    /** Returns the envelope text, or "" on failure. Never returns
++     *  the plaintext as a fallback. */
+     public static String encrypt(String plainText, String password) {
++        if (plainText == null || plainText.isEmpty() || password == null
++                || password.length() < 8) {
++            return "";
++        }
+         try {
+             SecureRandom random = new SecureRandom();
+             byte[] salt = new byte[16];
+@@ -78,19 +87,43 @@ public final class LcBackupCrypto {
+     /** Returns the plain backup JSON, or "" on wrong password /
+      *  tampered file / malformed envelope. */
+     public static String decrypt(String envelopeText, String password) {
++        if (envelopeText == null || password == null
++                || password.isEmpty()) {
++            return "";
++        }
+         try {
+             JSONObject root = new JSONObject(envelopeText);
+             if (!root.optBoolean("encrypted", false)) return "";
++            if (root.has("kdf") && !"PBKDF2WithHmacSHA256".equals(
++                    root.optString("kdf", ""))) {
++                return "";
++            }
++            if (root.has("cipher") && !"AES/GCM/NoPadding".equals(
++                    root.optString("cipher", ""))) {
++                return "";
++            }
+             int iterations = root.optInt("iterations", ITERATIONS);
+-            // Refuse absurd work factors from a hostile file.
+-            if (iterations < 10000 || iterations > 2000000) return "";
++            // Refuse absurd or downgraded work factors. The 100k
++            // floor keeps old 120k exports valid.
++            if (iterations < MIN_ITERATIONS
++                    || iterations > MAX_ITERATIONS) {
++                return "";
++            }
++            if (root.getString("data").length()
++                    > MAX_DATA_BYTES * 4 / 3 + 1024) {
++                return "";
++            }
+             byte[] salt = Base64.decode(
+                     root.getString("salt"), Base64.NO_WRAP);
+             byte[] iv = Base64.decode(
+                     root.getString("iv"), Base64.NO_WRAP);
+             byte[] data = Base64.decode(
+                     root.getString("data"), Base64.NO_WRAP);
+-            if (salt.length < 8 || iv.length != 12) return "";
++            if (salt.length < 16 || salt.length > 64 || iv.length != 12
++                    || data.length == 0
++                    || data.length > MAX_DATA_BYTES) {
++                return "";
++            }
+             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+             cipher.init(Cipher.DECRYPT_MODE,
+                     deriveKey(password, salt, iterations),
+@@ -111,9 +144,17 @@ public final class LcBackupCrypto {
+             int iterations) throws Exception {
+         PBEKeySpec spec = new PBEKeySpec(
+                 password.toCharArray(), salt, iterations, KEY_BITS);
+-        byte[] key = SecretKeyFactory
+-                .getInstance("PBKDF2WithHmacSHA256")
+-                .generateSecret(spec).getEncoded();
+-        return new SecretKeySpec(key, "AES");
++        try {
++            byte[] key = SecretKeyFactory
++                    .getInstance("PBKDF2WithHmacSHA256")
++                    .generateSecret(spec).getEncoded();
++            try {
++                return new SecretKeySpec(key, "AES");
++            } finally {
++                java.util.Arrays.fill(key, (byte) 0);
++            }
++        } finally {
++            spec.clearPassword();
++        }
+     }
+ }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java
+index 45fea3a..c4293aa 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcLocalApi.java
+@@ -11,128 +11,212 @@ import android.os.Looper;
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+-import java.io.BufferedReader;
+-import java.io.InputStreamReader;
++import java.io.BufferedInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
+ import java.io.OutputStream;
+ import java.net.InetAddress;
+ import java.net.ServerSocket;
+ import java.net.Socket;
++import java.net.SocketTimeoutException;
++import java.net.URI;
++import java.nio.ByteBuffer;
++import java.nio.charset.CodingErrorAction;
+ import java.nio.charset.StandardCharsets;
+ import java.security.MessageDigest;
+ import java.security.SecureRandom;
++import java.util.Collections;
+ import java.util.Locale;
++import java.util.Set;
++import java.util.concurrent.ArrayBlockingQueue;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ /**
+- * Life Changer local automation API: a tiny pure-Java HTTP server
+- * for tools running on the same device (Termux, adb forward, a
+- * companion app). Security posture, deliberately narrow:
++ * Life Changer local automation API: tiny pure-Java HTTP server for
++ * tools on the same device. OFF by default, binds 127.0.0.1:18765
++ * only, every endpoint requires the per-install token
++ * (X-LC-Token / Authorization: Bearer, constant-time compare),
++ * Host must be exactly 127.0.0.1[:port] or localhost[:port]
++ * (DNS-rebinding guard), no CORS. Host+token are validated before
++ * the body is read. Hard byte-counted limits while reading (never
++ * an unbounded readLine): line 8 KB, header block 16 KB/64 headers,
++ * body 64 KB, one total 10 s deadline per connection, max 4
++ * concurrent + bounded queue. Content-Length must be plain decimal;
++ * chunked is rejected. A local app can squat the fixed port before
++ * we bind: bind failure is surfaced and the token must then be
++ * regenerated. Payloads never include seeds or proxy passwords.
+  *
+- * - OFF by default; only starts when the user enables it in the
+- *   Akun tab (settings "apiEnabled"), and stops when toggled off.
+- * - Binds 127.0.0.1 only (explicit loopback InetAddress), fixed
+- *   port 18765. Nothing on Wi-Fi/LAN can reach it.
+- * - Every endpoint requires the per-install random token in the
+- *   X-LC-Token header (or Authorization: Bearer). Compared in
+- *   constant time. No token, no data: 401 with an empty body.
+- * - Host header must be 127.0.0.1/localhost (DNS-rebinding guard),
+- *   and no CORS headers are ever sent, so a web page cannot read
+- *   responses; the custom token header also forces a preflight
+- *   that this server never answers.
+- * - Requests are size-capped, time-capped, one per connection,
+- *   handled on a single accept thread. Profile payloads never
+- *   include seeds or proxy passwords.
+- *
+- * Endpoints:
+- *   GET  /status            active profile + scenario state
+- *   GET  /profiles          id/name/tag/archived/active/preset
+- *   POST /launch            {"profileId":"p…","url":"https://…"}
+- *   POST /scenario/run      {"name":"…"} queue + launch its profile
++ *   GET  /status  GET /profiles
++ *   POST /launch {"profileId":"p…","url":"https://…"}
++ *   POST /scenario/run {"name":"…"}
+  */
+ public final class LcLocalApi {
+     private LcLocalApi() {}
+ 
+     public static final int PORT = 18765;
+-    private static final int MAX_REQUEST_BYTES = 65536;
+-    private static final int SOCKET_TIMEOUT_MS = 5000;
++    private static final int MAX_BODY_BYTES = 65536;
++    private static final int MAX_LINE_BYTES = 8192;
++    private static final int MAX_HEADER_BYTES = 16384;
++    private static final int MAX_HEADERS = 64;
++    private static final long TOTAL_DEADLINE_MS = 10_000;
++    private static final int MAX_WORKERS = 4;
++    private static final int MAX_QUEUED = 8;
+ 
+     private static ServerSocket sServer;
+     private static Thread sThread;
++    private static ThreadPoolExecutor sExecutor;
+     private static Context sContext;
++    private static int sGeneration;
++    private static final Set<Socket> sClients =
++            Collections.newSetFromMap(new ConcurrentHashMap<>());
++    private static final AtomicBoolean sLaunchInFlight =
++            new AtomicBoolean(false);
+ 
+     public static synchronized boolean isRunning() {
+-        return sServer != null && !sServer.isClosed();
++        return sServer != null && !sServer.isClosed()
++                && sExecutor != null && !sExecutor.isShutdown();
+     }
+ 
+-    /** Start if the user enabled the API; called at browser start
+-     *  and when the Akun toggle flips on. */
+     public static synchronized void maybeStart(Context context) {
+         sContext = context.getApplicationContext();
+         JSONObject settings = LcProfiles.loadSettings(sContext);
+         if (!settings.optBoolean("apiEnabled", false)) return;
+         if (isRunning()) return;
+-        ensureToken(sContext);
++        if (ensureToken(sContext).isEmpty()) {
++            LcProfiles.logCrash(sContext, "local api token", null);
++            return;
++        }
++        ServerSocket server;
+         try {
+-            sServer = new ServerSocket(PORT, 8,
++            server = new ServerSocket(PORT, MAX_QUEUED,
+                     InetAddress.getByName("127.0.0.1"));
+         } catch (Exception e) {
+             LcProfiles.logCrash(sContext, "local api bind", e);
+-            sServer = null;
+             return;
+         }
+-        sThread = new Thread(LcLocalApi::acceptLoop, "lc-local-api");
++        ThreadPoolExecutor executor = new ThreadPoolExecutor(
++                MAX_WORKERS, MAX_WORKERS, 30, TimeUnit.SECONDS,
++                new ArrayBlockingQueue<>(MAX_QUEUED),
++                runnable -> {
++                    Thread thread = new Thread(runnable,
++                            "lc-local-api-conn");
++                    thread.setDaemon(true);
++                    return thread;
++                });
++        int generation = ++sGeneration;
++        sServer = server;
++        sExecutor = executor;
++        // Capture this generation: stop()+start() must never leave
++        // two accept loops sharing one socket.
++        sThread = new Thread(
++                () -> acceptLoop(server, executor, generation),
++                "lc-local-api");
+         sThread.setDaemon(true);
+         sThread.start();
+     }
+ 
+     public static synchronized void stop() {
++        sGeneration++;
++        ServerSocket server = sServer;
++        Thread thread = sThread;
++        ThreadPoolExecutor executor = sExecutor;
++        sServer = null;
++        sThread = null;
++        sExecutor = null;
+         try {
+-            if (sServer != null) sServer.close();
++            if (server != null) server.close();
+         } catch (Exception ignored) {
+         }
+-        sServer = null;
+-        sThread = null;
++        // Close in-flight clients: a toggled-off API must not still
++        // dispatch a launch that was mid-request.
++        for (Socket socket : sClients) {
++            try {
++                socket.close();
++            } catch (Exception ignored) {
++            }
++        }
++        sClients.clear();
++        if (executor != null) executor.shutdownNow();
++        if (thread != null && thread != Thread.currentThread()) {
++            thread.interrupt();
++            try {
++                thread.join(500);
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++            }
++        }
+     }
+ 
+-    /** Existing token, or generate+store a fresh 256-bit one. */
+-    public static String ensureToken(Context context) {
+-        JSONObject settings = LcProfiles.loadSettings(context);
+-        String token = settings.optString("apiToken", "");
++    /** Existing token or fresh 256-bit one; "" if persistence
++     *  failed (fail-closed, never hand out an unstored token). */
++    public static synchronized String ensureToken(Context context) {
++        String token = LcProfiles.loadSettings(context)
++                .optString("apiToken", "");
+         if (token.length() >= 32) return token;
+-        return regenerateToken(context);
++        return regenerateTokenLocked(context);
+     }
+ 
+-    public static String regenerateToken(Context context) {
++    public static synchronized String regenerateToken(Context context) {
++        return regenerateTokenLocked(context);
++    }
++
++    private static String regenerateTokenLocked(Context context) {
+         byte[] bytes = new byte[32];
+         new SecureRandom().nextBytes(bytes);
+         StringBuilder sb = new StringBuilder();
+         for (byte b : bytes) {
+             sb.append(String.format(Locale.US, "%02x", b));
+         }
++        String token = sb.toString();
+         try {
+             JSONObject settings = LcProfiles.loadSettings(context);
+-            settings.put("apiToken", sb.toString());
+-            LcProfiles.saveSettings(context, settings);
++            settings.put("apiToken", token);
++            if (!LcProfiles.saveSettings(context, settings)) return "";
++            String stored = LcProfiles.loadSettings(context)
++                    .optString("apiToken", "");
++            return token.equals(stored) ? token : "";
+         } catch (Exception e) {
+             LcProfiles.logCrash(context, "api token save", e);
++            return "";
+         }
+-        return sb.toString();
+     }
+ 
+-    private static void acceptLoop() {
+-        while (true) {
++    private static void acceptLoop(ServerSocket server,
++            ThreadPoolExecutor executor, int generation) {
++        while (!server.isClosed()) {
+             Socket socket;
+             try {
+-                ServerSocket server = sServer;
+-                if (server == null || server.isClosed()) return;
+                 socket = server.accept();
+             } catch (Exception e) {
+-                return; // closed by stop() or fatal bind error
++                return;
+             }
++            long deadline = System.currentTimeMillis()
++                    + TOTAL_DEADLINE_MS;
++            sClients.add(socket);
+             try {
+-                handle(socket);
+-            } catch (Exception ignored) {
+-                // One bad connection must never kill the server.
+-            } finally {
++                executor.execute(() -> {
++                    try {
++                        handle(socket, generation, deadline);
++                    } catch (Throwable ignored) {
++                    } finally {
++                        sClients.remove(socket);
++                        try {
++                            socket.close();
++                        } catch (Exception ignored) {
++                        }
++                    }
++                });
++            } catch (RejectedExecutionException e) {
++                sClients.remove(socket);
++                try {
++                    respond(socket, 503, "{}");
++                } catch (Exception ignored) {
++                }
+                 try {
+                     socket.close();
+                 } catch (Exception ignored) {
+@@ -141,99 +225,146 @@ public final class LcLocalApi {
+         }
+     }
+ 
+-    private static void handle(Socket socket) throws Exception {
+-        socket.setSoTimeout(SOCKET_TIMEOUT_MS);
+-        // Defence in depth: even though we bind loopback, refuse
+-        // anything whose peer is not loopback.
++    private static final class HttpError extends Exception {
++        final int status;
++        HttpError(int status) {
++            this.status = status;
++        }
++    }
++
++    private static void handle(Socket socket, int generation,
++            long deadline) throws Exception {
++        try {
++            handleInner(socket, generation, deadline);
++        } catch (HttpError e) {
++            respond(socket, e.status, "{}");
++        } catch (SocketTimeoutException e) {
++            try {
++                respond(socket, 408, "{}");
++            } catch (Exception ignored) {
++            }
++        }
++    }
++
++    private static void handleInner(Socket socket, int generation,
++            long deadline) throws Exception {
+         if (!socket.getInetAddress().isLoopbackAddress()) return;
+-        BufferedReader reader = new BufferedReader(
+-                new InputStreamReader(socket.getInputStream(),
+-                        StandardCharsets.UTF_8));
+-        String requestLine = reader.readLine();
++        InputStream in = new BufferedInputStream(socket.getInputStream());
++        int[] headerBytes = {0};
++        String requestLine = readLineLimited(socket, in, deadline,
++                headerBytes);
+         if (requestLine == null) return;
+-        String[] parts = requestLine.split(" ");
+-        if (parts.length < 2) return;
++        String[] parts = requestLine.split(" ", -1);
++        if (parts.length != 3 || !parts[1].startsWith("/")
++                || !(parts[2].equals("HTTP/1.1")
++                        || parts[2].equals("HTTP/1.0"))) {
++            throw new HttpError(400);
++        }
+         String method = parts[0].toUpperCase(Locale.US);
+         String path = parts[1];
+         int query = path.indexOf('?');
+         if (query >= 0) path = path.substring(0, query);
+ 
+-        String host = "";
+-        String token = "";
+-        int contentLength = 0;
+-        int headerBytes = 0;
++        String host = null;
++        String token = null;
++        String contentLengthText = null;
++        boolean transferEncoding = false;
++        boolean expectContinue = false;
++        int headerCount = 0;
+         String line;
+-        while ((line = reader.readLine()) != null && !line.isEmpty()) {
+-            headerBytes += line.length();
+-            if (headerBytes > MAX_REQUEST_BYTES) return;
++        while ((line = readLineLimited(socket, in, deadline,
++                headerBytes)) != null && !line.isEmpty()) {
++            if (++headerCount > MAX_HEADERS) throw new HttpError(431);
+             int colon = line.indexOf(':');
+-            if (colon < 0) continue;
++            if (colon <= 0 || line.charAt(0) == ' '
++                    || line.charAt(0) == '\t') {
++                throw new HttpError(400);
++            }
+             String name = line.substring(0, colon).trim()
+                     .toLowerCase(Locale.US);
+             String value = line.substring(colon + 1).trim();
+-            if (name.equals("host")) host = value;
+-            if (name.equals("x-lc-token")) token = value;
+-            if (name.equals("authorization")
+-                    && value.toLowerCase(Locale.US)
++            switch (name) {
++                case "host":
++                    if (host != null) throw new HttpError(400);
++                    host = value;
++                    break;
++                case "x-lc-token":
++                    if (token != null) throw new HttpError(400);
++                    token = value;
++                    break;
++                case "authorization":
++                    if (token != null) throw new HttpError(400);
++                    if (value.toLowerCase(Locale.US)
+                             .startsWith("bearer ")) {
+-                token = value.substring(7).trim();
+-            }
+-            if (name.equals("content-length")) {
+-                try {
+-                    contentLength = Integer.parseInt(value);
+-                } catch (Exception ignored) {
+-                    contentLength = 0;
+-                }
++                        token = value.substring(7).trim();
++                    }
++                    break;
++                case "content-length":
++                    if (contentLengthText != null) {
++                        throw new HttpError(400);
++                    }
++                    contentLengthText = value;
++                    break;
++                case "transfer-encoding":
++                    transferEncoding = true;
++                    break;
++                case "expect":
++                    expectContinue = value.equalsIgnoreCase("100-continue");
++                    break;
++                default:
++                    break;
+             }
+         }
+-        if (contentLength < 0
+-                || contentLength > MAX_REQUEST_BYTES) {
+-            respond(socket, 413, "{}");
+-            return;
+-        }
+-        StringBuilder body = new StringBuilder();
+-        char[] buf = new char[4096];
+-        int remaining = contentLength;
+-        while (remaining > 0) {
+-            int n = reader.read(buf, 0,
+-                    Math.min(buf.length, remaining));
+-            if (n < 0) break;
+-            body.append(buf, 0, n);
+-            remaining -= n;
+-        }
++        if (line == null) throw new HttpError(400);
+ 
+-        String hostName = host.split(":")[0].toLowerCase(Locale.US);
+-        if (!hostName.equals("127.0.0.1")
+-                && !hostName.equals("localhost")) {
+-            respond(socket, 403, "{}");
+-            return;
+-        }
++        if (!isValidHost(host)) throw new HttpError(403);
+         String expected = LcProfiles.loadSettings(sContext)
+                 .optString("apiToken", "");
+-        if (expected.isEmpty() || !constantTimeEquals(expected, token)) {
+-            respond(socket, 401, "{}");
+-            return;
++        if (expected.length() < 32 || token == null
++                || !constantTimeEquals(expected, token)) {
++            throw new HttpError(401);
++        }
++        if (transferEncoding) throw new HttpError(400);
++        int contentLength = parseContentLength(contentLengthText);
++        boolean isPost = method.equals("POST");
++        if (isPost && contentLengthText == null) {
++            throw new HttpError(411);
+         }
++        if (!isPost && contentLength > 0) throw new HttpError(400);
++        if (expectContinue) {
++            OutputStream out = socket.getOutputStream();
++            out.write("HTTP/1.1 100 Continue\r\n\r\n"
++                    .getBytes(StandardCharsets.UTF_8));
++            out.flush();
++        }
++        byte[] bodyBytes = readExactly(socket, in, contentLength,
++                deadline);
++        String body = decodeUtf8Strict(bodyBytes);
++        if (body == null) throw new HttpError(400);
++        if (generation != sGeneration) throw new HttpError(503);
+ 
++        boolean knownPath = path.equals("/status")
++                || path.equals("/profiles") || path.equals("/launch")
++                || path.equals("/scenario/run");
++        if (!knownPath) {
++            respond(socket, 404, "{\"error\":\"unknown endpoint\"}");
++            return;
++        }
+         try {
+             if (method.equals("GET") && path.equals("/status")) {
+                 JSONObject out = new JSONObject();
+                 out.put("ok", true);
+                 out.put("app", "Life Changer");
+                 out.put("apiVersion", 1);
+-                out.put("activeProfileId",
+-                        LcProfiles.activeId(sContext));
++                out.put("activeProfileId", LcProfiles.activeId(sContext));
+                 out.put("scenarioRunning",
+                         LcAutomation.isScenarioRunning());
+-                out.put("profileCount",
+-                        LcProfiles.load(sContext).size());
++                out.put("profileCount", LcProfiles.load(sContext).size());
+                 respond(socket, 200, out.toString());
+-            } else if (method.equals("GET")
+-                    && path.equals("/profiles")) {
++            } else if (method.equals("GET") && path.equals("/profiles")) {
+                 String activeId = LcProfiles.activeId(sContext);
+                 JSONArray arr = new JSONArray();
+-                for (LcProfiles.Profile p
+-                        : LcProfiles.load(sContext)) {
++                for (LcProfiles.Profile p : LcProfiles.load(sContext)) {
+                     JSONObject o = new JSONObject();
+                     o.put("id", p.id);
+                     o.put("name", p.name);
+@@ -247,29 +378,42 @@ public final class LcLocalApi {
+                 JSONObject out = new JSONObject();
+                 out.put("profiles", arr);
+                 respond(socket, 200, out.toString());
+-            } else if (method.equals("POST")
+-                    && path.equals("/launch")) {
+-                JSONObject request = new JSONObject(body.toString());
+-                String profileId =
+-                        request.optString("profileId", "");
+-                String url = request.optString("url", "");
++            } else if (isPost && path.equals("/launch")) {
++                JSONObject request = new JSONObject(body);
++                String profileId = stringField(request, "profileId");
++                String url = stringField(request, "url");
++                if (profileId == null || url == null
++                        || !isValidLaunchUrl(url)) {
++                    respond(socket, 400,
++                            "{\"error\":\"bad profileId or url\"}");
++                    return;
++                }
+                 LcProfiles.Profile target = findProfile(profileId);
+                 if (target == null) {
+                     respond(socket, 404,
+                             "{\"error\":\"profile not found\"}");
+                     return;
+                 }
+-                String result = launchOnMainThread(target,
++                String result = launchExclusive(target,
+                         url.isEmpty() ? null : url);
++                if (result == null) {
++                    respond(socket, 409,
++                            "{\"error\":\"launch already in progress\"}");
++                    return;
++                }
+                 JSONObject out = new JSONObject();
+                 out.put("ok", !result.startsWith("error"));
+                 out.put("result", result);
+                 out.put("profileId", target.id);
+                 respond(socket, 200, out.toString());
+-            } else if (method.equals("POST")
+-                    && path.equals("/scenario/run")) {
+-                JSONObject request = new JSONObject(body.toString());
+-                String name = request.optString("name", "");
++            } else if (isPost && path.equals("/scenario/run")) {
++                JSONObject request = new JSONObject(body);
++                String name = stringField(request, "name");
++                if (name == null || name.isEmpty() || name.length() > 128) {
++                    respond(socket, 400,
++                            "{\"error\":\"bad scenario name\"}");
++                    return;
++                }
+                 JSONObject scenario = findScenario(name);
+                 if (scenario == null) {
+                     respond(socket, 404,
+@@ -283,21 +427,164 @@ public final class LcLocalApi {
+                             "{\"error\":\"profile not found\"}");
+                     return;
+                 }
+-                LcAutomation.queueScenario(sContext, scenario);
+-                String result = launchOnMainThread(target, null);
+-                JSONObject out = new JSONObject();
+-                out.put("ok", !result.startsWith("error"));
+-                out.put("result", result);
+-                out.put("scenario", name);
+-                respond(socket, 200, out.toString());
++                if (!sLaunchInFlight.compareAndSet(false, true)) {
++                    respond(socket, 409,
++                            "{\"error\":\"launch already in progress\"}");
++                    return;
++                }
++                try {
++                    LcAutomation.queueScenario(sContext, scenario);
++                    String result = launchOnMainThread(target, null);
++                    JSONObject out = new JSONObject();
++                    out.put("ok", !result.startsWith("error"));
++                    out.put("result", result);
++                    out.put("scenario", name);
++                    respond(socket, 200, out.toString());
++                } finally {
++                    sLaunchInFlight.set(false);
++                }
+             } else {
+-                respond(socket, 404, "{\"error\":\"unknown endpoint\"}");
++                respond(socket, 405, "{\"error\":\"method not allowed\"}");
+             }
++        } catch (HttpError e) {
++            throw e;
+         } catch (Exception e) {
+             respond(socket, 400, "{\"error\":\"bad request\"}");
+         }
+     }
+ 
++    private static String launchExclusive(LcProfiles.Profile target,
++            String url) {
++        if (!sLaunchInFlight.compareAndSet(false, true)) return null;
++        try {
++            return launchOnMainThread(target, url);
++        } finally {
++            sLaunchInFlight.set(false);
++        }
++    }
++
++    /** String field, "" when absent, null when not a JSON string. */
++    private static String stringField(JSONObject object, String name) {
++        if (!object.has(name) || object.isNull(name)) return "";
++        Object value = object.opt(name);
++        return value instanceof String ? (String) value : null;
++    }
++
++    private static boolean isValidLaunchUrl(String url) {
++        if (url == null) return false;
++        if (url.isEmpty()) return true;
++        if (url.length() > 2048) return false;
++        for (int i = 0; i < url.length(); i++) {
++            char c = url.charAt(i);
++            if (c <= 0x20 || c == 0x7f) return false;
++        }
++        try {
++            URI uri = new URI(url);
++            String scheme = uri.getScheme();
++            return ("http".equalsIgnoreCase(scheme)
++                    || "https".equalsIgnoreCase(scheme))
++                    && uri.getHost() != null && !uri.getHost().isEmpty();
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    private static boolean isValidHost(String host) {
++        if (host == null || host.isEmpty() || host.length() > 64) {
++            return false;
++        }
++        String value = host.toLowerCase(Locale.US);
++        String name = value;
++        int colon = value.lastIndexOf(':');
++        if (colon >= 0) {
++            name = value.substring(0, colon);
++            String port = value.substring(colon + 1);
++            if (port.isEmpty() || port.length() > 5) return false;
++            for (int i = 0; i < port.length(); i++) {
++                if (!Character.isDigit(port.charAt(i))) return false;
++            }
++            int portNumber = Integer.parseInt(port);
++            if (portNumber <= 0 || portNumber > 65535) return false;
++        }
++        return name.equals("127.0.0.1") || name.equals("localhost");
++    }
++
++    private static int parseContentLength(String text) throws HttpError {
++        if (text == null) return 0;
++        if (text.isEmpty() || text.length() > 10) throw new HttpError(400);
++        for (int i = 0; i < text.length(); i++) {
++            if (!Character.isDigit(text.charAt(i))) {
++                throw new HttpError(400);
++            }
++        }
++        long value;
++        try {
++            value = Long.parseLong(text);
++        } catch (Exception e) {
++            throw new HttpError(400);
++        }
++        if (value > MAX_BODY_BYTES) throw new HttpError(413);
++        return (int) value;
++    }
++
++    private static String readLineLimited(Socket socket, InputStream in,
++            long deadline, int[] headerBytes) throws Exception {
++        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
++        while (true) {
++            applyDeadline(socket, deadline);
++            int b = in.read();
++            if (b < 0) {
++                return buffer.size() == 0 ? null : finishLine(buffer);
++            }
++            headerBytes[0]++;
++            if (headerBytes[0] > MAX_HEADER_BYTES) {
++                throw new HttpError(431);
++            }
++            if (b == '\n') return finishLine(buffer);
++            buffer.write(b);
++            if (buffer.size() > MAX_LINE_BYTES) throw new HttpError(431);
++            if (b == 0) throw new HttpError(400);
++        }
++    }
++
++    private static String finishLine(ByteArrayOutputStream buffer) {
++        byte[] bytes = buffer.toByteArray();
++        int length = bytes.length;
++        if (length > 0 && bytes[length - 1] == '\r') length--;
++        return new String(bytes, 0, length, StandardCharsets.UTF_8);
++    }
++
++    private static byte[] readExactly(Socket socket, InputStream in,
++            int length, long deadline) throws Exception {
++        byte[] body = new byte[length];
++        int offset = 0;
++        while (offset < length) {
++            applyDeadline(socket, deadline);
++            int n = in.read(body, offset, length - offset);
++            if (n < 0) throw new HttpError(400);
++            offset += n;
++        }
++        return body;
++    }
++
++    private static void applyDeadline(Socket socket, long deadline)
++            throws Exception {
++        long remaining = deadline - System.currentTimeMillis();
++        if (remaining <= 0) throw new SocketTimeoutException("deadline");
++        socket.setSoTimeout((int) Math.min(remaining, 5000));
++    }
++
++    private static String decodeUtf8Strict(byte[] bytes) {
++        try {
++            return StandardCharsets.UTF_8.newDecoder()
++                    .onMalformedInput(CodingErrorAction.REPORT)
++                    .onUnmappableCharacter(CodingErrorAction.REPORT)
++                    .decode(ByteBuffer.wrap(bytes)).toString();
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
+     private static LcProfiles.Profile findProfile(String id) {
+         if (!LcProfiles.isValidId(id)) return null;
+         for (LcProfiles.Profile p : LcProfiles.load(sContext)) {
+@@ -307,8 +594,8 @@ public final class LcLocalApi {
+     }
+ 
+     private static JSONObject findScenario(String name) {
+-        JSONArray scenarios =
+-                LcProfiles.loadArray(sContext, "scenarios.json");
++        JSONArray scenarios = LcProfiles.loadArray(sContext,
++                "scenarios.json");
+         for (int i = 0; i < scenarios.length(); i++) {
+             JSONObject s = scenarios.optJSONObject(i);
+             if (s != null && name.equals(s.optString("name", ""))) {
+@@ -318,25 +605,38 @@ public final class LcLocalApi {
+         return null;
+     }
+ 
+-    /** Launch touches activities/process state: main thread only.
+-     *  The API thread waits briefly for the result string; a
+-     *  profile switch then restarts the process (and this server
+-     *  comes back via maybeStart if still enabled). */
+-    private static String launchOnMainThread(
+-            LcProfiles.Profile target, String url) {
++    private static String launchOnMainThread(LcProfiles.Profile target,
++            String url) {
+         final String[] result = {"error: timeout"};
+         final Object lock = new Object();
++        final AtomicBoolean cancelled = new AtomicBoolean(false);
++        final AtomicBoolean done = new AtomicBoolean(false);
+         new Handler(Looper.getMainLooper()).post(() -> {
++            synchronized (lock) {
++                if (cancelled.get()) return;
++            }
+             String r = LcAutomation.launchProfile(sContext, target, url);
+             synchronized (lock) {
+                 result[0] = r;
++                done.set(true);
+                 lock.notifyAll();
+             }
+         });
+         synchronized (lock) {
+-            try {
+-                lock.wait(4000);
+-            } catch (InterruptedException ignored) {
++            long waitUntil = System.currentTimeMillis() + 4000;
++            while (!done.get()) {
++                long remaining = waitUntil - System.currentTimeMillis();
++                if (remaining <= 0) {
++                    cancelled.set(true);
++                    break;
++                }
++                try {
++                    lock.wait(remaining);
++                } catch (InterruptedException e) {
++                    Thread.currentThread().interrupt();
++                    cancelled.set(true);
++                    break;
++                }
+             }
+         }
+         return result[0];
+@@ -350,12 +650,23 @@ public final class LcLocalApi {
+     }
+ 
+     private static void respond(Socket socket, int status, String json)
+-            throws Exception {
+-        String reason = status == 200 ? "OK"
+-                : status == 401 ? "Unauthorized"
+-                : status == 403 ? "Forbidden"
+-                : status == 404 ? "Not Found"
+-                : status == 413 ? "Payload Too Large" : "Bad Request";
++            throws IOException {
++        String reason;
++        switch (status) {
++            case 200: reason = "OK"; break;
++            case 400: reason = "Bad Request"; break;
++            case 401: reason = "Unauthorized"; break;
++            case 403: reason = "Forbidden"; break;
++            case 404: reason = "Not Found"; break;
++            case 405: reason = "Method Not Allowed"; break;
++            case 408: reason = "Request Timeout"; break;
++            case 409: reason = "Conflict"; break;
++            case 411: reason = "Length Required"; break;
++            case 413: reason = "Payload Too Large"; break;
++            case 431: reason = "Request Header Fields Too Large"; break;
++            case 503: reason = "Service Unavailable"; break;
++            default: reason = "Error"; break;
++        }
+         byte[] payload = json.getBytes(StandardCharsets.UTF_8);
+         OutputStream out = socket.getOutputStream();
+         String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index 4dbd301..584c889 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -86,6 +86,9 @@ public class LcProfileManagerActivity extends Activity {
+ 
+     private static boolean sRestartNeeded;
+     private static boolean sUnlocked;
++    private static int sPinFailures;
++    private static long sPinLockedUntil;
++    private boolean mProxyErrorShown;
+ 
+     private LinearLayout mContent;
+     private LinearLayout mTabBar;
+@@ -271,11 +274,34 @@ public class LcProfileManagerActivity extends Activity {
+         }
+     }
+ 
++    /** Explicit surface for a fail-closed proxy at startup. */
++    private void showProxyErrorIfAny() {
++        if (mProxyErrorShown) return;
++        String error = LcProfiles.proxyError(this);
++        if (error.isEmpty()) return;
++        mProxyErrorShown = true;
++        String message = error.split("\\n")[0];
++        new AlertDialog.Builder(this)
++                .setTitle("Proxy gagal - browser diblokir")
++                .setMessage(message + "\n\nAgar IP asli tidak bocor, "
++                        + "browser memakai proxy mati sampai proxy "
++                        + "diperbaiki dan profil di-Launch ulang. "
++                        + "Tidak ada koneksi direct diam-diam.")
++                .setPositiveButton("Buka Tab Proxy", (dialog, which) -> {
++                    LcProfiles.clearProxyError(this);
++                    showTab("proxy");
++                })
++                .setNegativeButton("Nanti", (dialog, which) ->
++                        LcProfiles.clearProxyError(this))
++                .show();
++    }
++
+     private void maybeUnlock() {
+         JSONObject settings = LcProfiles.loadSettings(this);
+         String pinHash = settings.optString("pinHash", "");
+         if (pinHash.isEmpty() || sUnlocked) {
+             showTab("profil");
++            showProxyErrorIfAny();
+             return;
+         }
+         mContent.removeAllViews();
+@@ -286,11 +312,40 @@ public class LcProfileManagerActivity extends Activity {
+         pin.setInputType(InputType.TYPE_CLASS_NUMBER
+                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+         mContent.addView(primaryButton("Buka", v -> {
+-            if (LcProfiles.hashPin(pin.getText().toString()).equals(pinHash)) {
++            long now = System.currentTimeMillis();
++            if (now < sPinLockedUntil) {
++                toast("Terlalu banyak PIN salah. Coba lagi dalam "
++                        + ((sPinLockedUntil - now) / 1000 + 1)
++                        + " detik.");
++                return;
++            }
++            if (LcProfiles.verifyPin(pin.getText().toString(), pinHash)) {
++                sPinFailures = 0;
++                if (LcProfiles.isLegacyPinHash(pinHash)) {
++                    try {
++                        JSONObject settings =
++                                LcProfiles.loadSettings(this);
++                        String upgraded = LcProfiles.hashPin(
++                                pin.getText().toString());
++                        if (!upgraded.isEmpty()) {
++                            settings.put("pinHash", upgraded);
++                            LcProfiles.saveSettings(this, settings);
++                        }
++                    } catch (Exception ignored) {
++                    }
++                }
+                 sUnlocked = true;
+                 showTab("profil");
++                showProxyErrorIfAny();
+             } else {
+-                toast("PIN salah.");
++                sPinFailures++;
++                if (sPinFailures >= 5) {
++                    sPinFailures = 0;
++                    sPinLockedUntil = now + 30_000;
++                    toast("PIN salah 5 kali. Terkunci 30 detik.");
++                } else {
++                    toast("PIN salah.");
++                }
+             }
+         }));
+     }
+@@ -564,7 +619,7 @@ public class LcProfileManagerActivity extends Activity {
+                         case 1: proxyCookieScreen(p); break;
+                         case 2:
+                             p.archived = !p.archived;
+-                            saveProfile(p);
++                            if (!saveProfile(p)) p.archived = !p.archived;
+                             showTab("profil");
+                             break;
+                         default: confirmDelete(p, active); break;
+@@ -573,18 +628,50 @@ public class LcProfileManagerActivity extends Activity {
+                 .show();
+     }
+ 
+-    private void saveProfile(LcProfiles.Profile p) {
++    /**
++     * Returns false when the save did not land (Keystore/write
++     * failure): callers must not toast success or launch. When the
++     * ACTIVE profile's proxy settings change, the running forwarder
++     * is stopped immediately so old credentials cannot keep serving
++     * the still-open browser, and a restart is marked (persisted,
++     * so an API launch of the same profile also restarts).
++     */
++    private boolean saveProfile(LcProfiles.Profile p) {
+         List<LcProfiles.Profile> list = LcProfiles.load(this);
++        LcProfiles.Profile previous = null;
+         boolean replaced = false;
+         for (int i = 0; i < list.size(); i++) {
+             if (list.get(i).id.equals(p.id)) {
++                previous = list.get(i);
+                 list.set(i, p);
+                 replaced = true;
+             }
+         }
+         if (!replaced) list.add(p);
+-        LcProfiles.save(this, list);
+-        if (p.id.equals(LcProfiles.activeId(this))) sRestartNeeded = true;
++        if (!LcProfiles.save(this, list)) {
++            toast("Gagal menyimpan profil: enkripsi Keystore / tulis "
++                    + "file gagal. Password TIDAK disimpan plaintext. "
++                    + "Coba lagi; bila tetap gagal, restart HP.");
++            return false;
++        }
++        if (p.id.equals(LcProfiles.activeId(this))) {
++            sRestartNeeded = true;
++            LcProfiles.markRestartNeeded(this, p.id);
++            if (previous != null && proxySettingsChanged(previous, p)) {
++                LcProxyForwarder.stop();
++            }
++        }
++        return true;
++    }
++
++    private static boolean proxySettingsChanged(
++            LcProfiles.Profile a, LcProfiles.Profile b) {
++        return !a.proxyType.equals(b.proxyType)
++                || !a.proxyHost.equals(b.proxyHost)
++                || a.proxyPort != b.proxyPort
++                || !a.proxyUser.equals(b.proxyUser)
++                || !a.proxyPass.equals(b.proxyPass)
++                || a.proxyPassDecryptFailed != b.proxyPassDecryptFailed;
+     }
+ 
+     // ---------- layar buat / edit profil ----------
+@@ -695,12 +782,13 @@ public class LcProfileManagerActivity extends Activity {
+                     v -> {
+                         if (!applyGeoForm(geoForm, p)) return;
+                         apply.run();
+-                        if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
+-                            toast("Proxy belum lengkap: isi host dan port, "
+-                                    + "atau pilih Direct.");
++                        String proxyError =
++                                LcProfiles.proxyConfigError(p);
++                        if (proxyError != null) {
++                            toast("Proxy tidak valid: " + proxyError);
+                             return;
+                         }
+-                        saveProfile(p);
++                        if (!saveProfile(p)) return;
+                         if (isNew) {
+                             launch(p);
+                         } else {
+@@ -717,12 +805,12 @@ public class LcProfileManagerActivity extends Activity {
+                 Button saveOnly = ghostButton("Simpan Saja", v -> {
+                     if (!applyGeoForm(geoForm, p)) return;
+                     apply.run();
+-                    if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
+-                        toast("Proxy belum lengkap: isi host dan port, "
+-                                + "atau pilih Direct.");
++                    String proxyError = LcProfiles.proxyConfigError(p);
++                    if (proxyError != null) {
++                        toast("Proxy tidak valid: " + proxyError);
+                         return;
+                     }
+-                    saveProfile(p);
++                    if (!saveProfile(p)) return;
+                     showTab("profil");
+                 });
+                 LinearLayout.LayoutParams olp = (LinearLayout.LayoutParams)
+@@ -766,6 +854,11 @@ public class LcProfileManagerActivity extends Activity {
+         }
+         p.proxyUser = user.getText().toString().trim();
+         p.proxyPass = pass.getText().toString();
++        if (!p.proxyPass.isEmpty()) {
++            // Freshly typed password replaces the undecryptable one.
++            p.proxyPassDecryptFailed = false;
++            p.storedProxyPassCipher = "";
++        }
+     }
+ 
+     // ---------- form geolocation persona ----------
+@@ -949,7 +1042,7 @@ public class LcProfileManagerActivity extends Activity {
+                 if (s.matches("[0-9a-fA-F]{32}")) {
+                     p.seed = s.toLowerCase(Locale.ROOT);
+                 }
+-                saveProfile(p);
++                if (!saveProfile(p)) return;
+                 toast("Persona disimpan.");
+                 personaScreen(p);
+             });
+@@ -1019,13 +1112,14 @@ public class LcProfileManagerActivity extends Activity {
+             mContent.addView(test);
+             Button save = primaryButton("Simpan Proxy", v -> {
+                 applyProxyForm(p, proxySpinner, host, port, user, pass);
+-                if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
+-                    toast("Proxy belum lengkap: isi host dan port, "
+-                            + "atau pilih Direct.");
++                String proxyError = LcProfiles.proxyConfigError(p);
++                if (proxyError != null) {
++                    toast("Proxy tidak valid: " + proxyError);
+                     return;
+                 }
+-                saveProfile(p);
+-                toast("Proxy disimpan.");
++                if (!saveProfile(p)) return;
++                toast("Proxy disimpan. Launch profil untuk memakai; "
++                        + "forwarder lama sudah dihentikan.");
+                 showTab("proxy");
+             });
+             LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams)
+@@ -1410,7 +1504,7 @@ public class LcProfileManagerActivity extends Activity {
+         mContent.addView(saveName);
+ 
+         mContent.addView(section("Backup"));
+-        Button exportBackup = ghostButton("Export Backup (JSON)", v -> {
++        Button exportBackup = ghostButton("Export Backup JSON (tanpa password proxy)", v -> {
+             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+             intent.addCategory(Intent.CATEGORY_OPENABLE);
+             intent.setType("application/json");
+@@ -1492,7 +1586,11 @@ public class LcProfileManagerActivity extends Activity {
+             try {
+                 JSONObject st = LcProfiles.loadSettings(this);
+                 st.put("apiEnabled", checked);
+-                LcProfiles.saveSettings(this, st);
++                if (!LcProfiles.saveSettings(this, st)) {
++                    toast("Gagal menyimpan pengaturan API lokal.");
++                    showTab("akun");
++                    return;
++                }
+                 if (checked) {
+                     LcLocalApi.maybeStart(this);
+                     toast(LcLocalApi.isRunning()
+@@ -1510,14 +1608,20 @@ public class LcProfileManagerActivity extends Activity {
+         });
+         if (apiOn) {
+             String token = LcLocalApi.ensureToken(this);
+-            mContent.addView(text("Token (header X-LC-Token):\n"
+-                    + token, 12, FAINT, false));
++            mContent.addView(text(token.isEmpty()
++                    ? "Token gagal disimpan; API tidak dijalankan. "
++                            + "Coba matikan/nyalakan lagi."
++                    : "Token (header X-LC-Token):\n" + token,
++                    12, FAINT, false));
+             mContent.addView(text("Contoh: curl -H \"X-LC-Token: "
+                     + "<token>\" http://127.0.0.1:" + LcLocalApi.PORT
+                     + "/profiles", 12, FAINT, false));
+             Button regen = ghostButton("Buat Token Baru", v -> {
+-                LcLocalApi.regenerateToken(this);
+-                toast("Token baru dibuat. Token lama tidak berlaku.");
++                String fresh = LcLocalApi.regenerateToken(this);
++                toast(fresh.isEmpty()
++                        ? "Gagal menyimpan token baru; token lama "
++                                + "masih berlaku."
++                        : "Token baru dibuat. Token lama tidak berlaku.");
+                 showTab("akun");
+             });
+             LinearLayout.LayoutParams rlp2 = (LinearLayout.LayoutParams)
+@@ -1543,9 +1647,19 @@ public class LcProfileManagerActivity extends Activity {
+                         return;
+                     }
+                     try {
++                        String pinHash = LcProfiles.hashPin(value);
++                        if (pinHash.isEmpty()) {
++                            toast("Gagal membuat hash PIN; PIN tidak "
++                                    + "diubah.");
++                            return;
++                        }
+                         JSONObject s = LcProfiles.loadSettings(this);
+-                        s.put("pinHash", LcProfiles.hashPin(value));
+-                        LcProfiles.saveSettings(this, s);
++                        s.put("pinHash", pinHash);
++                        if (!LcProfiles.saveSettings(this, s)) {
++                            toast("Gagal menyimpan PIN; PIN lama "
++                                    + "masih berlaku.");
++                            return;
++                        }
+                         sUnlocked = true;
+                         toast("PIN disimpan.");
+                         showTab("akun");
+@@ -1624,9 +1738,11 @@ public class LcProfileManagerActivity extends Activity {
+             runOnUiThread(() -> {
+                 List<LcProfiles.Profile> list = LcProfiles.load(this);
+                 list.add(copy);
+-                LcProfiles.save(this, list);
++                boolean saved = LcProfiles.save(this, list);
+                 showTab("profil");
+-                toast("Profil diduplikat.");
++                toast(saved ? "Profil diduplikat."
++                        : "Gagal menyimpan duplikat (Keystore/tulis "
++                                + "file). Tidak ada yang disimpan.");
+             });
+         }).start();
+     }
+@@ -1648,7 +1764,11 @@ public class LcProfileManagerActivity extends Activity {
+                         toast("Minimal satu profil harus ada.");
+                         return;
+                     }
+-                    LcProfiles.save(this, list);
++                    if (!LcProfiles.save(this, list)) {
++                        toast("Gagal menyimpan penghapusan; data profil "
++                                + "tidak dihapus.");
++                        return;
++                    }
+                     new Thread(() -> LcProfiles.deleteProfileData(this, p.id))
+                             .start();
+                     showTab("profil");
+@@ -1657,6 +1777,18 @@ public class LcProfileManagerActivity extends Activity {
+     }
+ 
+     private void testIp(LcProfiles.Profile p) {
++        String proxyError = LcProfiles.proxyConfigError(p);
++        if (proxyError != null) {
++            // The old code fell through to a direct connection here,
++            // showing the real IP as if it were the proxy result.
++            toast("Tes IP dibatalkan: " + proxyError);
++            return;
++        }
++        if ("https".equals(p.proxyType)) {
++            toast("Tes IP untuk proxy HTTPS belum didukung jalur ini; "
++                    + "uji lewat Launch profil.");
++            return;
++        }
+         toast("Mengetes IP…");
+         new Thread(() -> {
+             String result;
+@@ -1695,9 +1827,14 @@ public class LcProfileManagerActivity extends Activity {
+                 try (BufferedReader reader = new BufferedReader(
+                         new InputStreamReader(conn.getInputStream(),
+                                 StandardCharsets.UTF_8))) {
+-                    String line;
+-                    while ((line = reader.readLine()) != null) {
+-                        body.append(line);
++                    char[] chunk = new char[4096];
++                    int n;
++                    while ((n = reader.read(chunk)) > 0) {
++                        body.append(chunk, 0, n);
++                        if (body.length() > 65536) {
++                            throw new Exception(
++                                    "respons Tes IP terlalu besar");
++                        }
+                     }
+                 }
+                 long ms = System.currentTimeMillis() - start;
+@@ -1742,11 +1879,12 @@ public class LcProfileManagerActivity extends Activity {
+                                     p.geoSet = true;
+                                     p.geoFollowProxy = true;
+                                     if (!tz.isEmpty()) p.timezone = tz;
+-                                    saveProfile(p);
+-                                    toast("Koordinat + timezone IP "
+-                                            + "disimpan ke profil. Bila "
+-                                            + "sedang mengedit, tutup dan "
+-                                            + "buka lagi editornya.");
++                                    if (saveProfile(p)) {
++                                        toast("Koordinat + timezone IP "
++                                                + "disimpan ke profil. Bila "
++                                                + "sedang mengedit, tutup dan "
++                                                + "buka lagi editornya.");
++                                    }
+                                 });
+                     }
+                     builder.show();
+@@ -1777,14 +1915,41 @@ public class LcProfileManagerActivity extends Activity {
+     }
+ 
+     private void launch(LcProfiles.Profile p, String url) {
++        // Explicit failure instead of a silent direct launch: a
++        // profile that wants a proxy but is incomplete/invalid (or
++        // whose password cannot be decrypted here) does not launch.
++        String proxyError = LcProfiles.proxyConfigError(p);
++        if (proxyError != null) {
++            new AlertDialog.Builder(this)
++                    .setTitle("Proxy belum siap")
++                    .setMessage(proxyError + "\n\nLaunch dibatalkan "
++                            + "agar browser tidak jalan direct dan IP "
++                            + "asli tidak bocor.")
++                    .setPositiveButton("Perbaiki Proxy",
++                            (dialog, which) -> proxyCookieScreen(p))
++                    .setNegativeButton("Batal", null)
++                    .show();
++            return;
++        }
+         try {
+             String activeId = LcProfiles.activeId(this);
+-            if (p.id.equals(activeId) && !sRestartNeeded) {
++            boolean restartNeeded = sRestartNeeded
++                    || LcProfiles.isRestartNeeded(this, p.id);
++            if (p.id.equals(activeId) && !restartNeeded) {
+                 startActivity(browserIntent(url));
+                 return;
+             }
+             sRestartNeeded = false;
+-            LcProfiles.setActiveId(this, p.id);
++            // Stop the old profile's forwarder (and its live
++            // connections/credentials) BEFORE switching, not just
++            // by relying on the process kill below.
++            LcProxyForwarder.stop();
++            LcLocalApi.stop();
++            if (!LcProfiles.setActiveId(this, p.id)) {
++                toast("Gagal menyimpan profil aktif; launch dibatalkan.");
++                return;
++            }
++            LcProfiles.markRestartNeeded(this, p.id);
+             Intent restart = Intent.makeRestartActivityTask(
+                     new android.content.ComponentName(getPackageName(),
+                             "com.google.android.apps.chrome.Main"));
+@@ -1825,16 +1990,34 @@ public class LcProfileManagerActivity extends Activity {
+             String message;
+             try {
+                 switch (requestCode) {
+-                    case REQ_EXPORT_BACKUP:
+-                        writeUri(uri, LcProfiles.exportBackup(this));
+-                        message = "Backup diexport.";
++                    case REQ_EXPORT_BACKUP: {
++                        // Plain export redacts proxy passwords; it
++                        // still contains seeds, so it stays sensitive.
++                        String plain = LcProfiles.exportBackup(this,
++                                false);
++                        if (plain.isEmpty()) {
++                            message = "Export backup gagal; tidak ada "
++                                    + "file yang ditulis.";
++                        } else {
++                            writeUri(uri, plain);
++                            message = "Backup diexport (password proxy "
++                                    + "dihapus dari file polos; seed "
++                                    + "tetap ada, jaga file ini).";
++                        }
+                         break;
++                    }
+                     case REQ_EXPORT_BACKUP_ENC: {
+-                        String envelope = LcBackupCrypto.encrypt(
+-                                LcProfiles.exportBackup(this),
+-                                mSyncPassword);
++                        String inner = LcProfiles.exportBackup(this,
++                                true);
++                        String envelope = inner.isEmpty() ? ""
++                                : LcBackupCrypto.encrypt(inner,
++                                        mSyncPassword);
+                         if (envelope.isEmpty()) {
+-                            message = "Export terenkripsi gagal.";
++                            message = "Export terenkripsi gagal "
++                                    + "(password proxy tidak terdekripsi "
++                                    + "di HP ini atau enkripsi gagal). "
++                                    + "Tidak ada file plaintext yang "
++                                    + "ditulis.";
+                         } else {
+                             writeUri(uri, envelope);
+                             message = "Backup terenkripsi diexport.";
+@@ -1855,7 +2038,12 @@ public class LcProfileManagerActivity extends Activity {
+                         }
+                         boolean imported =
+                                 LcProfiles.importBackup(this, backupText);
+-                        if (imported) sRestartNeeded = true;
++                        if (imported) {
++                            sRestartNeeded = true;
++                            // Old credentials must not keep serving
++                            // the open browser after an import.
++                            LcProxyForwarder.stop();
++                        }
+                         message = imported
+                                 ? "Backup diimport. Launch profil untuk "
+                                         + "memakai."
+@@ -1898,15 +2086,22 @@ public class LcProfileManagerActivity extends Activity {
+     }
+ 
+     private String readUri(Uri uri) throws Exception {
+-        try (InputStream in = getContentResolver().openInputStream(uri);
+-                BufferedReader reader = new BufferedReader(
+-                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
+-            StringBuilder sb = new StringBuilder();
+-            String line;
+-            while ((line = reader.readLine()) != null) {
+-                sb.append(line).append('\n');
++        // Bounded read: a hostile/huge picked file must not OOM the
++        // browser process. 16 MiB is far above any real backup.
++        final int maxBytes = 16 * 1024 * 1024;
++        try (InputStream in = getContentResolver().openInputStream(uri)) {
++            if (in == null) throw new Exception("file tidak bisa dibuka");
++            java.io.ByteArrayOutputStream out =
++                    new java.io.ByteArrayOutputStream();
++            byte[] chunk = new byte[65536];
++            int n;
++            while ((n = in.read(chunk)) > 0) {
++                out.write(chunk, 0, n);
++                if (out.size() > maxBytes) {
++                    throw new Exception("file terlalu besar (maks 16 MB)");
++                }
+             }
+-            return sb.toString();
++            return out.toString(StandardCharsets.UTF_8.name());
+         }
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index 91c6e1f..72f1c52 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -7,6 +7,9 @@ package org.chromium.chrome.browser.lifechanger;
+ import android.app.ActivityManager;
+ import android.content.Context;
+ import android.os.Build;
++import android.os.Handler;
++import android.os.Looper;
++import android.widget.Toast;
+ import android.security.keystore.KeyGenParameterSpec;
+ import android.security.keystore.KeyProperties;
+ import android.util.Base64;
+@@ -32,7 +35,9 @@ import java.security.SecureRandom;
+ import javax.crypto.Cipher;
+ import javax.crypto.KeyGenerator;
+ import javax.crypto.SecretKey;
++import javax.crypto.SecretKeyFactory;
+ import javax.crypto.spec.GCMParameterSpec;
++import javax.crypto.spec.PBEKeySpec;
+ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Locale;
+@@ -85,6 +90,12 @@ public final class LcProfiles {
+         public int proxyPort = 0;
+         public String proxyUser = "";
+         public String proxyPass = "";
++        /** True when the stored enc1: password could not be decrypted
++         *  on this device. The original ciphertext is preserved
++         *  verbatim on save instead of being silently overwritten
++         *  with empty, and launch is blocked until re-entry. */
++        public boolean proxyPassDecryptFailed = false;
++        public String storedProxyPassCipher = "";
+ 
+         JSONObject toJson() throws Exception {
+             JSONObject o = new JSONObject();
+@@ -104,7 +115,13 @@ public final class LcProfiles {
+             o.put("proxyPort", proxyPort); o.put("proxyUser", proxyUser);
+             // Encrypted at rest with an Android Keystore key (see
+             // encryptSecret); in memory proxyPass stays plaintext.
+-            o.put("proxyPass", encryptSecret(proxyPass));
++            // encryptSecret throws on Keystore failure: the whole
++            // save fails rather than writing plaintext.
++            if (proxyPassDecryptFailed && proxyPass.isEmpty()) {
++                o.put("proxyPass", storedProxyPassCipher);
++            } else {
++                o.put("proxyPass", encryptSecret(proxyPass));
++            }
+             return o;
+         }
+ 
+@@ -136,19 +153,43 @@ public final class LcProfiles {
+             p.proxyPort = o.optInt("proxyPort", 0);
+             p.proxyUser = o.optString("proxyUser", "");
+             // Legacy plaintext values pass through unchanged and are
+-            // re-encrypted on the next save.
+-            p.proxyPass = decryptSecret(o.optString("proxyPass", ""));
++            // re-encrypted on the next save (which fails closed if
++            // the Keystore is unavailable).
++            String storedPass = o.optString("proxyPass", "");
++            p.proxyPass = decryptSecret(storedPass);
++            if (storedPass.startsWith(ENC_PREFIX) && p.proxyPass.isEmpty()) {
++                p.proxyPassDecryptFailed = true;
++                p.storedProxyPassCipher = storedPass;
++            }
+             return p;
+         }
+ 
+         public Profile copy() {
+-            try {
+-                return fromJson(toJson());
+-            } catch (Exception e) {
+-                Profile p = new Profile();
+-                p.id = id; p.name = name; p.seed = seed;
+-                return p;
+-            }
++            // Field-by-field clone. The old fromJson(toJson()) round
++            // trip ran Keystore crypto on every edit screen and, on
++            // failure, silently returned a skeleton profile.
++            Profile p = new Profile();
++            p.id = id; p.name = name; p.tag = tag; p.notes = notes;
++            p.archived = archived; p.created = created; p.seed = seed;
++            p.presetId = presetId; p.language = language;
++            p.timezone = timezone; p.geoFollowProxy = geoFollowProxy;
++            p.geoSet = geoSet; p.geoLatitude = geoLatitude;
++            p.geoLongitude = geoLongitude;
++            p.canvasNoise = canvasNoise; p.audioNoise = audioNoise;
++            p.webrtcGuard = webrtcGuard;
++            p.proxyType = proxyType; p.proxyHost = proxyHost;
++            p.proxyPort = proxyPort; p.proxyUser = proxyUser;
++            p.proxyPass = proxyPass;
++            p.proxyPassDecryptFailed = proxyPassDecryptFailed;
++            p.storedProxyPassCipher = storedProxyPassCipher;
++            return p;
++        }
++
++        /** User asked for a proxy (anything but Direct), even if the
++         *  config is incomplete/invalid. Fail-closed decisions key
++         *  off this, never off hasProxy(). */
++        public boolean wantsProxy() {
++            return !"direct".equals(proxyType);
+         }
+ 
+         public boolean hasProxy() {
+@@ -229,26 +270,42 @@ public final class LcProfiles {
+         }
+     }
+ 
+-    public static void writeFile(File f, String text) {
+-        try {
+-            File parent = f.getParentFile();
+-            if (parent != null) {
+-                //noinspection ResultOfMethodCallIgnored
+-                parent.mkdirs();
+-            }
+-            File tmp = new File(parent, f.getName() + ".tmp");
+-            try (FileOutputStream out = new FileOutputStream(tmp)) {
+-                out.write(text.getBytes(StandardCharsets.UTF_8));
+-            }
+-            if (!tmp.renameTo(f)) {
++    private static final Object sWriteLock = new Object();
++
++    /**
++     * Atomic-ish write via a unique tmp file + rename. Returns false
++     * on failure; callers that persist secrets/settings MUST check
++     * it. Serialized so two threads never share a tmp path.
++     */
++    public static boolean writeFile(File f, String text) {
++        synchronized (sWriteLock) {
++            File tmp = null;
++            try {
++                File parent = f.getParentFile();
++                if (parent != null) {
++                    //noinspection ResultOfMethodCallIgnored
++                    parent.mkdirs();
++                }
++                tmp = File.createTempFile(f.getName() + ".", ".tmp",
++                        parent);
++                try (FileOutputStream out = new FileOutputStream(tmp)) {
++                    out.write(text.getBytes(StandardCharsets.UTF_8));
++                    out.getFD().sync();
++                }
++                if (tmp.renameTo(f)) return true;
+                 try (FileOutputStream out = new FileOutputStream(f)) {
+                     out.write(text.getBytes(StandardCharsets.UTF_8));
++                    out.getFD().sync();
++                }
++                return true;
++            } catch (Exception e) {
++                return false;
++            } finally {
++                if (tmp != null && tmp.exists()) {
++                    //noinspection ResultOfMethodCallIgnored
++                    tmp.delete();
+                 }
+-                //noinspection ResultOfMethodCallIgnored
+-                tmp.delete();
+             }
+-        } catch (Exception ignored) {
+-            // Registry write failure must never crash startup.
+         }
+     }
+ 
+@@ -299,14 +356,24 @@ public final class LcProfiles {
+         return list;
+     }
+ 
+-    public static synchronized void save(Context context, List<Profile> list) {
++    /**
++     * Persists the registry. Returns false when encryption or the
++     * write failed; profiles.json is then left untouched (never a
++     * plaintext-password fallback) and the caller must tell the
++     * user the save did not happen.
++     */
++    public static synchronized boolean save(Context context,
++            List<Profile> list) {
+         try {
+             JSONArray arr = new JSONArray();
+             for (Profile p : list) arr.put(p.toJson());
+-            writeFile(new File(dir(context), "profiles.json"), arr.toString());
+-            sActiveProfile = null;
++            boolean ok = writeFile(new File(dir(context), "profiles.json"),
++                    arr.toString());
++            if (ok) sActiveProfile = null;
++            return ok;
+         } catch (Exception e) {
+             logCrash(context, "profiles save", e);
++            return false;
+         }
+     }
+ 
+@@ -350,11 +417,17 @@ public final class LcProfiles {
+         return id;
+     }
+ 
+-    public static void setActiveId(Context context, String id) {
+-        if (!isValidId(id)) return;
++    /** False when active.txt could not be written: a profile
++     *  switch must then abort instead of restarting into the old
++     *  profile while believing it switched. */
++    public static boolean setActiveId(Context context, String id) {
++        if (!isValidId(id)) return false;
++        if (!writeFile(new File(dir(context), "active.txt"), id)) {
++            return false;
++        }
+         sActiveId = id;
+         sActiveProfile = null;
+-        writeFile(new File(dir(context), "active.txt"), id);
++        return true;
+     }
+ 
+     public static synchronized Profile activeProfile(Context context) {
+@@ -622,6 +695,10 @@ public final class LcProfiles {
+                 PathUtils.setPrivateDataDirectorySuffix("chrome");
+             } catch (Throwable ignored) {
+             }
++            // We cannot prove the active profile was Direct, so do
++            // not start a silently-direct browser.
++            failClosedProxy(context,
++                    "profil aktif gagal dimuat: " + t.getMessage());
+             return;
+         }
+         try {
+@@ -639,39 +716,131 @@ public final class LcProfiles {
+         } catch (Throwable t) {
+             logCrash(context, "cookie injection prepare", t);
+         }
++        clearRestartNeeded(context);
+         try {
+-            if (profile.hasProxy()) {
+-                // Credentials are NEVER put in the switch: Chromium 159
+-                // ignores credentials embedded in proxy settings
+-                // (net/docs/proxy.md) and the password would be visible
+-                // in the process command line. With a username, Chromium
+-                // talks to the loopback LcProxyForwarder, which adds
+-                // HTTP Proxy-Authorization or SOCKS5 user/pass auth
+-                // upstream. Without a username the upstream is used
+-                // directly. If the forwarder cannot start, fall back to
+-                // the credential-free switch and Chromium's stock
+-                // LoginPrompt dialog handles the 407 challenge.
++            if (profile.wantsProxy()) {
++                // Credentials are NEVER put in the switch. With a
++                // username, Chromium talks to the loopback
++                // LcProxyForwarder; without one the upstream is used
++                // directly.
++                //
++                // FAIL-CLOSED: incomplete/invalid config, an
++                // undecryptable password, or a forwarder that cannot
++                // start must never degrade to direct (real IP leak)
++                // or to a credential-free SOCKS5 switch (no auth
++                // dialog exists for SOCKS5). Dead loopback proxy +
++                // stored reason + toast instead.
++                String error = proxyConfigError(profile);
+                 String value = null;
+-                if (!profile.proxyUser.isEmpty()) {
++                if (error == null && !profile.proxyUser.isEmpty()) {
+                     int localPort = LcProxyForwarder.start(profile);
+                     if (localPort > 0) {
+                         value = "http://127.0.0.1:" + localPort;
++                    } else {
++                        error = "forwarder proxy gagal start";
+                     }
+                 }
+-                if (value == null) {
++                if (error == null && value == null) {
+                     value = profile.proxyType + "://"
+                             + bracketHost(profile.proxyHost.trim())
+                             + ":" + profile.proxyPort;
+                 }
+-                CommandLine.getInstance()
+-                        .appendSwitchWithValue("proxy-server", value);
++                if (error != null) {
++                    failClosedProxy(context, error);
++                } else {
++                    clearProxyError(context);
++                    CommandLine.getInstance()
++                            .appendSwitchWithValue("proxy-server", value);
++                }
++            } else {
++                LcProxyForwarder.stop();
++                clearProxyError(context);
+             }
+             // Direct: no proxy switch at all, external VPN untouched.
+         } catch (Throwable t) {
+             logCrash(context, "proxy switch", t);
++            if (profile.wantsProxy()) {
++                failClosedProxy(context,
++                        "gagal memasang proxy: " + t.getMessage());
++            }
+         }
+     }
+ 
++    /**
++     * Null when the profile may launch, else a user-facing reason.
++     * Direct always returns null; anything else must be complete
++     * and valid. No silent downgrade to Direct.
++     */
++    public static String proxyConfigError(Profile profile) {
++        if (profile == null) return "profil kosong";
++        if (!profile.wantsProxy()) return null;
++        if (profile.proxyPassDecryptFailed) {
++            return "password proxy tidak bisa didekripsi di perangkat "
++                    + "ini (backup dari perangkat lain?). Isi ulang "
++                    + "password proxy di tab Proxy.";
++        }
++        return LcProxyForwarder.validate(profile);
++    }
++
++    private static final String PROXY_ERROR_FILE = "proxy_error.txt";
++    private static final String RESTART_NEEDED_FILE =
++            "restart_needed.txt";
++
++    /** Dead loopback proxy (port 1 needs root to bind) + explicit,
++     *  persistent error surface. */
++    private static void failClosedProxy(Context context, String error) {
++        LcProxyForwarder.stop();
++        try {
++            CommandLine.getInstance().appendSwitchWithValue(
++                    "proxy-server", "http://127.0.0.1:1");
++        } catch (Throwable t) {
++            logCrash(context, "fail-closed proxy switch", t);
++        }
++        writeFile(new File(dir(context), PROXY_ERROR_FILE),
++                error + "\n" + System.currentTimeMillis());
++        logCrash(context, "proxy fail-closed: " + error, null);
++        final Context appContext = context.getApplicationContext();
++        new Handler(Looper.getMainLooper()).post(() -> {
++            try {
++                Toast.makeText(appContext,
++                        "Proxy gagal: " + error + ". Browser diblokir "
++                                + "agar IP asli tidak bocor. Perbaiki di "
++                                + "Life Changer > Proxy.",
++                        Toast.LENGTH_LONG).show();
++            } catch (Throwable ignored) {
++            }
++        });
++    }
++
++    public static String proxyError(Context context) {
++        return readFile(new File(dir(context), PROXY_ERROR_FILE)).trim();
++    }
++
++    public static void clearProxyError(Context context) {
++        //noinspection ResultOfMethodCallIgnored
++        new File(dir(context), PROXY_ERROR_FILE).delete();
++    }
++
++    /** Persisted because manager, local API and browser share one
++     *  process: a manager-only in-memory flag is invisible to an
++     *  API launch of the same profile, which would otherwise keep
++     *  the old forwarder/credentials. */
++    public static void markRestartNeeded(Context context, String id) {
++        writeFile(new File(dir(context), RESTART_NEEDED_FILE),
++                id == null ? "" : id);
++    }
++
++    public static boolean isRestartNeeded(Context context, String id) {
++        String marked = readFile(new File(dir(context),
++                RESTART_NEEDED_FILE)).trim();
++        return !marked.isEmpty() && marked.equals(id);
++    }
++
++    public static void clearRestartNeeded(Context context) {
++        //noinspection ResultOfMethodCallIgnored
++        new File(dir(context), RESTART_NEEDED_FILE).delete();
++    }
++
+     private static String bracketHost(String host) {
+         if (host.contains(":") && !host.startsWith("[")) {
+             return "[" + host + "]";
+@@ -703,33 +872,31 @@ public final class LcProfiles {
+         return generator.generateKey();
+     }
+ 
+-    /** AES-256-GCM via Android Keystore; the key never leaves the
+-     *  keystore. Format: enc1:<base64 iv>:<base64 ciphertext>. On any
+-     *  failure the plaintext is returned so the profile keeps working
+-     *  (profiles.json is already app-private); empty stays empty. */
+-    static String encryptSecret(String plain) {
+-        if (plain == null || plain.isEmpty()
+-                || plain.startsWith(ENC_PREFIX)) {
+-            return plain == null ? "" : plain;
+-        }
+-        try {
+-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+-            cipher.init(Cipher.ENCRYPT_MODE, secretKey());
+-            byte[] iv = cipher.getIV();
+-            byte[] ciphertext = cipher.doFinal(
+-                    plain.getBytes(StandardCharsets.UTF_8));
+-            return ENC_PREFIX
+-                    + Base64.encodeToString(iv, Base64.NO_WRAP) + ":"
+-                    + Base64.encodeToString(ciphertext, Base64.NO_WRAP);
+-        } catch (Throwable t) {
+-            return plain;
+-        }
++    /**
++     * AES-256-GCM via Android Keystore; the key never leaves the
++     * keystore. Format: enc1:<base64 iv>:<base64 ciphertext>.
++     * FAIL-CLOSED: any Keystore/crypto failure throws, so the save
++     * aborts and nothing is written. No plaintext fallback. Empty
++     * stays empty. A password literally starting with "enc1:" is
++     * encrypted like any other (the old passthrough stored it in
++     * plaintext and then failed to decrypt it on load).
++     */
++    static String encryptSecret(String plain) throws Exception {
++        if (plain == null || plain.isEmpty()) return "";
++        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++        cipher.init(Cipher.ENCRYPT_MODE, secretKey());
++        byte[] iv = cipher.getIV();
++        byte[] ciphertext = cipher.doFinal(
++                plain.getBytes(StandardCharsets.UTF_8));
++        return ENC_PREFIX
++                + Base64.encodeToString(iv, Base64.NO_WRAP) + ":"
++                + Base64.encodeToString(ciphertext, Base64.NO_WRAP);
+     }
+ 
+-    /** Inverse of encryptSecret. Legacy plaintext passes through.
+-     *  Undecryptable values (e.g. backup restored on another device,
+-     *  where the Keystore key differs) become empty so the user simply
+-     *  re-enters the password instead of crashing. */
++    /** Inverse of encryptSecret. Legacy plaintext passes through so
++     *  it can be migrated on the next save. Undecryptable enc1:
++     *  values return empty AND Profile.fromJson flags them so the
++     *  ciphertext is preserved and launch is blocked. */
+     static String decryptSecret(String stored) {
+         if (stored == null || !stored.startsWith(ENC_PREFIX)) {
+             return stored == null ? "" : stored;
+@@ -886,7 +1053,7 @@ public final class LcProfiles {
+                 + ";" + clean(profile.language)
+                 + ";" + clean(profile.timezone)
+                 + ";" + flags
+-                + ";" + (profile.hasProxy() ? "1" : "0");
++                + ";" + (profile.wantsProxy() ? "1" : "0");
+         // Trailing lat/lon microdegrees (empty when unset). Native
+         // also accepts the old 15-field form, so this stays safe if
+         // either side is ever rolled back alone.
+@@ -951,7 +1118,7 @@ public final class LcProfiles {
+             fp.put("webrtcGuard", profile.webrtcGuard);
+             fp.put("geoFollowProxy", profile.geoFollowProxy);
+             persona.put("fingerprint", fp);
+-            if (profile.hasProxy()) {
++            if (profile.wantsProxy()) {
+                 JSONObject proxy = new JSONObject();
+                 proxy.put("scheme", profile.proxyType);
+                 proxy.put("host", profile.proxyHost);
+@@ -1056,7 +1223,7 @@ public final class LcProfiles {
+         writeFile(new File(dir(context), fileName), arr.toString());
+     }
+ 
+-    public static JSONObject loadSettings(Context context) {
++    public static synchronized JSONObject loadSettings(Context context) {
+         String text = readFile(new File(dir(context), "settings.json"));
+         if (!text.isEmpty()) {
+             try {
+@@ -1067,12 +1234,79 @@ public final class LcProfiles {
+         return new JSONObject();
+     }
+ 
+-    public static void saveSettings(Context context, JSONObject settings) {
+-        writeFile(new File(dir(context), "settings.json"),
++    /** False when the write failed; token/PIN callers must check. */
++    public static synchronized boolean saveSettings(Context context,
++            JSONObject settings) {
++        return writeFile(new File(dir(context), "settings.json"),
+                 settings.toString());
+     }
+ 
++    private static final int PIN_ITERATIONS = 120000;
++
++    /**
++     * PIN hash v2: PBKDF2-HmacSHA256, random 16-byte salt, format
++     * pbkdf2$<iterations>$<salt b64>$<hash b64>. The old format was
++     * a single unsalted SHA-256 of a >=4-digit PIN: instantly
++     * brute-forced if settings.json ever leaks. "" on failure.
++     */
+     public static String hashPin(String pin) {
++        try {
++            byte[] salt = new byte[16];
++            new SecureRandom().nextBytes(salt);
++            byte[] hash = pbkdf2(pin, salt, PIN_ITERATIONS);
++            return "pbkdf2$" + PIN_ITERATIONS + "$"
++                    + Base64.encodeToString(salt, Base64.NO_WRAP) + "$"
++                    + Base64.encodeToString(hash, Base64.NO_WRAP);
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    /** Constant-time verify; accepts legacy SHA-256 so an existing
++     *  PIN keeps working and can be migrated on unlock. */
++    public static boolean verifyPin(String pin, String stored) {
++        if (pin == null || stored == null || stored.isEmpty()) {
++            return false;
++        }
++        try {
++            if (stored.startsWith("pbkdf2$")) {
++                String[] parts = stored.split("\\$", -1);
++                if (parts.length != 4) return false;
++                int iterations = Integer.parseInt(parts[1]);
++                if (iterations < 10000 || iterations > 2000000) {
++                    return false;
++                }
++                byte[] salt = Base64.decode(parts[2], Base64.NO_WRAP);
++                byte[] expected = Base64.decode(parts[3], Base64.NO_WRAP);
++                return MessageDigest.isEqual(expected,
++                        pbkdf2(pin, salt, iterations));
++            }
++            return MessageDigest.isEqual(
++                    stored.getBytes(StandardCharsets.UTF_8),
++                    legacyHashPin(pin).getBytes(StandardCharsets.UTF_8));
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    public static boolean isLegacyPinHash(String stored) {
++        return stored != null && !stored.isEmpty()
++                && !stored.startsWith("pbkdf2$");
++    }
++
++    private static byte[] pbkdf2(String pin, byte[] salt, int iterations)
++            throws Exception {
++        PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt,
++                iterations, 256);
++        try {
++            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
++                    .generateSecret(spec).getEncoded();
++        } finally {
++            spec.clearPassword();
++        }
++    }
++
++    private static String legacyHashPin(String pin) {
+         try {
+             MessageDigest md = MessageDigest.getInstance("SHA-256");
+             byte[] digest = md.digest(
+@@ -1087,19 +1321,48 @@ public final class LcProfiles {
+         }
+     }
+ 
+-    /** Full registry backup text (profiles + scenarios + settings). */
+-    public static String exportBackup(Context context) {
++    /**
++     * Registry backup text (profiles + scenarios + settings).
++     *
++     * includeProxyPasswords=false (plain JSON export): proxy
++     * passwords are REDACTED; a plain file never carries them,
++     * neither as device-bound enc1: ciphertext nor as legacy
++     * plaintext. Seeds are still included, so the file stays
++     * sensitive; the UI says so.
++     *
++     * includeProxyPasswords=true (only inside the LcBackupCrypto
++     * password-encrypted envelope): passwords are plaintext inside
++     * the envelope so a teammate's device can use them (enc1: is
++     * bound to this device's Keystore). If any password cannot be
++     * decrypted here, export fails with "".
++     *
++     * PIN hash and the local-API token are never exported.
++     */
++    public static String exportBackup(Context context,
++            boolean includeProxyPasswords) {
+         try {
+             JSONObject root = new JSONObject();
+             root.put("app", "Life Changer");
+-            root.put("version", 1);
+-            root.put("profiles", new JSONArray(
+-                    readFile(new File(dir(context), "profiles.json"))));
++            root.put("version", 2);
++            JSONArray profiles = new JSONArray();
++            for (Profile profile : load(context)) {
++                if (includeProxyPasswords
++                        && profile.proxyPassDecryptFailed) {
++                    logCrash(context,
++                            "exportBackup: undecryptable proxy password",
++                            null);
++                    return "";
++                }
++                JSONObject o = profile.toJson();
++                o.put("proxyPass", includeProxyPasswords
++                        ? profile.proxyPass : "");
++                o.put("proxyPassRedacted", !includeProxyPasswords);
++                profiles.put(o);
++            }
++            root.put("profiles", profiles);
+             root.put("scenarios", loadArray(context, "scenarios.json"));
+             JSONObject settings = loadSettings(context);
+             settings.remove("pinHash");
+-            // The local-API token is a per-device secret; a shared
+-            // team backup must never carry it to another device.
+             settings.remove("apiToken");
+             settings.remove("apiEnabled");
+             root.put("settings", settings);
+@@ -1110,22 +1373,42 @@ public final class LcProfiles {
+         }
+     }
+ 
++    /**
++     * All-or-nothing import: parsed/validated before any file is
++     * touched, the profile save must succeed (Keystore encryption
++     * included, no plaintext fallback), later failure rolls back.
++     */
+     public static boolean importBackup(Context context, String text) {
+         try {
+             JSONObject root = new JSONObject(text);
+             JSONArray profiles = root.getJSONArray("profiles");
++            if (profiles.length() > 1000) return false;
+             List<Profile> list = new ArrayList<>();
+             for (int i = 0; i < profiles.length(); i++) {
+                 Profile p = Profile.fromJson(profiles.getJSONObject(i));
+                 if (isValidId(p.id)) list.add(p);
+             }
+             if (list.isEmpty()) return false;
+-            save(context, list);
+-            if (root.has("scenarios")) {
+-                saveArray(context, "scenarios.json",
+-                        root.getJSONArray("scenarios"));
++            JSONArray scenarios = root.has("scenarios")
++                    ? root.getJSONArray("scenarios") : null;
++            String oldProfiles = readFile(
++                    new File(dir(context), "profiles.json"));
++            String oldActive = readFile(
++                    new File(dir(context), "active.txt"));
++            if (!save(context, list)) return false;
++            if (scenarios != null
++                    && !writeFile(new File(dir(context), "scenarios.json"),
++                            scenarios.toString())) {
++                writeFile(new File(dir(context), "profiles.json"),
++                        oldProfiles);
++                writeFile(new File(dir(context), "active.txt"),
++                        oldActive);
++                sActiveProfile = null;
++                sActiveId = null;
++                return false;
+             }
+             setActiveId(context, list.get(0).id);
++            markRestartNeeded(context, list.get(0).id);
+             return true;
+         } catch (Exception e) {
+             logCrash(context, "importBackup", e);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+index 368bbe9..d63d32f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+@@ -6,7 +6,9 @@ package org.chromium.chrome.browser.lifechanger;
+ 
+ import android.util.Base64;
+ 
++import java.io.BufferedReader;
+ import java.io.ByteArrayOutputStream;
++import java.io.FileReader;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.io.OutputStream;
+@@ -16,8 +18,11 @@ import java.net.ServerSocket;
+ import java.net.Socket;
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.Set;
++import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.Semaphore;
+ 
+ import javax.net.ssl.SSLParameters;
+@@ -45,16 +50,45 @@ import javax.net.ssl.SSLSocketFactory;
+  * If the upstream still answers 407 (wrong credentials), that response is
+  * passed back to Chromium, which shows its stock LoginPrompt; the retry
+  * then carries the user's Proxy-Authorization header and is forwarded
+- * as-is, so the dialog remains a working fallback.
++ * as-is (for SOCKS5 it is decoded and used as the RFC 1929 credentials),
++ * so the dialog remains a working fallback.
+  *
+- * Failure to start returns -1 and the caller falls back to a credential
+- * free --proxy-server switch (stock dialog behaviour), never a crash.
++ * Lifecycle: exactly one forwarder exists at a time. start() stops the
++ * previous instance first (listening socket plus every live client and
++ * upstream socket), and stop() is called before a profile switch, so
++ * credentials of a previous profile can never keep serving traffic.
++ *
++ * Only this app may use the forwarder. A loopback TCP port is reachable
++ * by every app on the device, and Android gives no peer credentials for
++ * TCP, so each accepted connection is checked against
++ * /proc/self/net/tcp: since Android 10 that file only lists sockets of
++ * our own uid, so the client-direction entry (local = peer port,
++ * remote = our port) is visible only when the client runs as our uid
++ * (Chromium's network service is in this process). No matching entry =
++ * foreign app = 403 and close, fail-closed. If the check ever rejects
++ * Chromium itself on a device, browsing fails visibly with a proxy
++ * error, never silently direct; that must be verified on hardware
++ * before this ships.
++ *
++ * Failure to start returns -1; the caller must fail closed (dead
++ * loopback proxy + explicit error), never fall back to a credential
++ * free switch or to direct.
+  */
+ final class LcProxyForwarder {
+     private static final int MAX_HEADER_BYTES = 64 * 1024;
+     private static final int CONNECT_TIMEOUT_MS = 15_000;
+     private static final int HANDSHAKE_TIMEOUT_MS = 30_000;
+-    private static final Semaphore sSlots = new Semaphore(96);
++    private static final int TUNNEL_IDLE_TIMEOUT_MS = 15 * 60_000;
++    private static final int MAX_CONNECTIONS = 96;
++
++    private static LcProxyForwarder sCurrent;
++    private static ServerSocket sServer;
++    private static Thread sAcceptThread;
++
++    private final Semaphore mSlots = new Semaphore(MAX_CONNECTIONS);
++    private final Set<Socket> mSockets =
++            Collections.newSetFromMap(new ConcurrentHashMap<>());
++    private volatile boolean mStopped;
+ 
+     private final String mType;
+     private final String mHost;
+@@ -74,41 +108,206 @@ final class LcProxyForwarder {
+                 Base64.NO_WRAP);
+     }
+ 
+-    /** Starts the forwarder; returns the loopback port or -1 on failure. */
++    /**
++     * Starts the forwarder, stopping any previous instance first;
++     * returns the loopback port or -1 on failure. On failure nothing
++     * is left listening.
++     */
+     static synchronized int start(LcProfiles.Profile profile) {
++        stopLocked();
++        ServerSocket server = null;
+         try {
+-            if (profile.proxyUser.getBytes(StandardCharsets.UTF_8).length > 255
+-                    || profile.proxyPass.getBytes(StandardCharsets.UTF_8)
+-                            .length > 255) {
+-                return -1;
+-            }
++            String error = validate(profile);
++            if (error != null) return -1;
+             LcProxyForwarder forwarder = new LcProxyForwarder(profile);
+-            ServerSocket server = new ServerSocket();
++            server = new ServerSocket();
+             server.setReuseAddress(true);
+             server.bind(new InetSocketAddress(
+                     InetAddress.getByName("127.0.0.1"), 0), 64);
+             int port = server.getLocalPort();
+-            Thread accept = new Thread(() -> forwarder.acceptLoop(server),
++            Thread accept = new Thread(
++                    () -> forwarder.acceptLoop(server),
+                     "lc-proxy-accept");
+             accept.setDaemon(true);
++            sCurrent = forwarder;
++            sServer = server;
++            sAcceptThread = accept;
+             accept.start();
+-            // The accept thread holds the forwarder for the process
+-            // lifetime; profile switch restarts the process.
+             return port;
+         } catch (Throwable t) {
++            closeQuietly(server);
++            sCurrent = null;
++            sServer = null;
++            sAcceptThread = null;
++            return -1;
++        }
++    }
++
++    /** Stops the forwarder and every live connection through it. */
++    static synchronized void stop() {
++        stopLocked();
++    }
++
++    private static void stopLocked() {
++        LcProxyForwarder current = sCurrent;
++        ServerSocket server = sServer;
++        Thread accept = sAcceptThread;
++        sCurrent = null;
++        sServer = null;
++        sAcceptThread = null;
++        if (current != null) current.mStopped = true;
++        closeQuietly(server);
++        if (current != null) {
++            for (Socket socket : current.mSockets) closeQuietly(socket);
++            current.mSockets.clear();
++        }
++        if (accept != null && accept != Thread.currentThread()) {
++            accept.interrupt();
++            try {
++                accept.join(200);
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++            }
++        }
++    }
++
++    static boolean isRunning() {
++        ServerSocket server = sServer;
++        return server != null && !server.isClosed();
++    }
++
++    /** Null when usable, else a user-facing reason. Shared with
++     *  LcProfiles.proxyConfigError so UI and startup agree. */
++    static String validate(LcProfiles.Profile profile) {
++        if (profile == null) return "profil kosong";
++        String type = profile.proxyType == null ? "" : profile.proxyType;
++        if (!type.equals("http") && !type.equals("https")
++                && !type.equals("socks5")) {
++            return "tipe proxy tidak dikenal: " + type;
++        }
++        String host = profile.proxyHost == null
++                ? "" : profile.proxyHost.trim();
++        if (host.isEmpty() || host.length() > 253
++                || containsControlOrSpace(host) || host.contains("@")
++                || host.contains("/") || host.contains("\\")) {
++            return "host proxy tidak valid";
++        }
++        if (profile.proxyPort <= 0 || profile.proxyPort > 65535) {
++            return "port proxy tidak valid";
++        }
++        String user = profile.proxyUser == null ? "" : profile.proxyUser;
++        String pass = profile.proxyPass == null ? "" : profile.proxyPass;
++        if (containsControl(user) || containsControl(pass)) {
++            return "username/password proxy mengandung karakter kontrol";
++        }
++        if (user.isEmpty() && !pass.isEmpty()) {
++            return "password proxy terisi tapi username kosong";
++        }
++        if (!type.equals("socks5") && user.contains(":")) {
++            return "username proxy HTTP tidak boleh mengandung ':'";
++        }
++        if (type.equals("socks5")
++                && (user.getBytes(StandardCharsets.UTF_8).length > 255
++                        || pass.getBytes(StandardCharsets.UTF_8).length
++                                > 255)) {
++            return "username/password SOCKS5 maksimal 255 byte";
++        }
++        return null;
++    }
++
++    private static boolean containsControl(String value) {
++        for (int i = 0; i < value.length(); i++) {
++            char c = value.charAt(i);
++            if (c < 0x20 || c == 0x7f) return true;
++        }
++        return false;
++    }
++
++    private static boolean containsControlOrSpace(String value) {
++        for (int i = 0; i < value.length(); i++) {
++            char c = value.charAt(i);
++            if (c <= 0x20 || c == 0x7f) return true;
++        }
++        return false;
++    }
++
++    /**
++     * True only when the connecting client runs as our own uid; see
++     * the class doc. Parses /proc/self/net/tcp{,6} for the
++     * client-direction entry of this connection.
++     */
++    private boolean isOwnAppClient(Socket client) {
++        int peerPort = client.getPort();
++        int localPort = client.getLocalPort();
++        return procNetHasClientEntry("/proc/self/net/tcp", peerPort,
++                localPort)
++                || procNetHasClientEntry("/proc/self/net/tcp6", peerPort,
++                        localPort);
++    }
++
++    private static boolean procNetHasClientEntry(String path, int peerPort,
++            int localPort) {
++        try (BufferedReader reader =
++                new BufferedReader(new FileReader(path))) {
++            String line;
++            while ((line = reader.readLine()) != null) {
++                String[] fields = line.trim().split("\\s+");
++                if (fields.length < 4) continue;
++                if (!"01".equals(fields[3])) continue;
++                if (hexPort(fields[1]) == peerPort
++                        && hexPort(fields[2]) == localPort
++                        && isLoopbackHex(fields[1])) {
++                    return true;
++                }
++            }
++        } catch (Exception ignored) {
++        }
++        return false;
++    }
++
++    private static int hexPort(String address) {
++        int colon = address.lastIndexOf(':');
++        if (colon < 0) return -1;
++        try {
++            return Integer.parseInt(address.substring(colon + 1), 16);
++        } catch (Exception e) {
+             return -1;
+         }
+     }
+ 
++    private static boolean isLoopbackHex(String address) {
++        int colon = address.lastIndexOf(':');
++        String ip = colon < 0 ? address : address.substring(0, colon);
++        return ip.equalsIgnoreCase("0100007F")
++                || ip.equalsIgnoreCase("00000000000000000000000001000000");
++    }
++
+     private void acceptLoop(ServerSocket server) {
+-        while (!server.isClosed()) {
++        while (!mStopped && !server.isClosed()) {
+             Socket client;
+             try {
+                 client = server.accept();
+             } catch (IOException e) {
+                 return;
+             }
+-            if (!sSlots.tryAcquire()) {
++            mSockets.add(client);
++            if (mStopped || !isOwnAppClient(client)) {
++                try {
++                    writeSimple(client.getOutputStream(), 403,
++                            "Forbidden");
++                } catch (IOException ignored) {
++                }
++                mSockets.remove(client);
++                closeQuietly(client);
++                continue;
++            }
++            if (!mSlots.tryAcquire()) {
++                try {
++                    writeSimple(client.getOutputStream(), 503,
++                            "Service Unavailable");
++                } catch (IOException ignored) {
++                }
++                mSockets.remove(client);
+                 closeQuietly(client);
+                 continue;
+             }
+@@ -116,33 +315,64 @@ final class LcProxyForwarder {
+                 try {
+                     handle(client);
+                 } catch (Throwable ignored) {
+-                    // A failed connection must never take the browser down
+-                    // and must never log credentials.
+                 } finally {
+-                    sSlots.release();
++                    mSlots.release();
++                    mSockets.remove(client);
+                     closeQuietly(client);
+                 }
+             }, "lc-proxy-conn");
+             worker.setDaemon(true);
+-            worker.start();
++            try {
++                worker.start();
++            } catch (Throwable t) {
++                mSlots.release();
++                mSockets.remove(client);
++                closeQuietly(client);
++            }
+         }
+     }
+ 
++    private static final class SocksAuthException extends IOException {
++        SocksAuthException(String message) {
++            super(message);
++        }
++    }
++
++    private static final class HeaderTooLargeException
++            extends IOException {
++    }
++
+     private void handle(Socket client) throws IOException {
+         client.setTcpNoDelay(true);
+         client.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
+         InputStream clientIn = client.getInputStream();
+         OutputStream clientOut = client.getOutputStream();
+-        String headerBlock = readHeaderBlock(clientIn);
++        String headerBlock;
++        try {
++            headerBlock = readHeaderBlock(clientIn);
++        } catch (HeaderTooLargeException e) {
++            writeSimple(clientOut, 431, "Request Header Fields Too Large");
++            return;
++        }
+         if (headerBlock == null) return;
+         String[] lines = headerBlock.split("\r\n|\n");
+-        if (lines.length == 0) return;
++        if (lines.length == 0) {
++            writeSimple(clientOut, 400, "Bad Request");
++            return;
++        }
+         String[] requestParts = lines[0].split(" ", 3);
+-        if (requestParts.length < 2) return;
++        if (requestParts.length < 2) {
++            writeSimple(clientOut, 400, "Bad Request");
++            return;
++        }
+         String method = requestParts[0].toUpperCase(Locale.US);
+         String target = requestParts[1];
+         String version = requestParts.length > 2 ? requestParts[2] : "HTTP/1.1";
+         String clientAuth = headerValue(lines, "Proxy-Authorization");
++        if (clientAuth != null && !isWellFormedBasicAuth(clientAuth)) {
++            writeProxyAuthRequired(clientOut);
++            return;
++        }
+         String auth = clientAuth != null ? clientAuth : mBasicAuth;
+ 
+         boolean connect = "CONNECT".equals(method);
+@@ -163,15 +393,36 @@ final class LcProxyForwarder {
+             targetPort = Integer.parseInt(parsed[1]);
+             originPath = parsed[2];
+         }
+-        if (targetHost.isEmpty() || targetPort <= 0 || targetPort > 65535) {
++        if (targetHost.isEmpty() || targetHost.length() > 253
++                || containsControlOrSpace(targetHost)
++                || targetPort <= 0 || targetPort > 65535) {
+             writeSimple(clientOut, 400, "Bad Request");
+             return;
+         }
+ 
+         Socket upstream = null;
++        boolean tunnelStarted = false;
+         try {
+             if ("socks5".equals(mType)) {
+-                upstream = openSocks5(targetHost, targetPort);
++                String user = mUser;
++                String pass = mPass;
++                if (clientAuth != null) {
++                    String[] decoded = decodeBasicAuth(clientAuth);
++                    if (decoded == null) {
++                        writeProxyAuthRequired(clientOut);
++                        return;
++                    }
++                    user = decoded[0];
++                    pass = decoded[1];
++                    if (user.getBytes(StandardCharsets.UTF_8).length > 255
++                            || pass.getBytes(StandardCharsets.UTF_8)
++                                    .length > 255) {
++                        writeProxyAuthRequired(clientOut);
++                        return;
++                    }
++                }
++                upstream = openSocks5(targetHost, targetPort, user, pass);
++                mSockets.add(upstream);
+                 OutputStream upOut = upstream.getOutputStream();
+                 if (connect) {
+                     writeAscii(clientOut,
+@@ -184,6 +435,7 @@ final class LcProxyForwarder {
+                 }
+             } else {
+                 upstream = openHttpProxy();
++                mSockets.add(upstream);
+                 InputStream upIn = upstream.getInputStream();
+                 OutputStream upOut = upstream.getOutputStream();
+                 if (connect) {
+@@ -191,16 +443,19 @@ final class LcProxyForwarder {
+                             + "Host: " + target + "\r\n"
+                             + "Proxy-Authorization: " + auth + "\r\n"
+                             + "Proxy-Connection: keep-alive\r\n\r\n");
+-                    String response = readHeaderBlock(upIn);
++                    String response;
++                    try {
++                        response = readHeaderBlock(upIn);
++                    } catch (HeaderTooLargeException e) {
++                        writeSimple(clientOut, 502, "Bad Gateway");
++                        return;
++                    }
+                     if (response == null) {
+                         writeSimple(clientOut, 502, "Bad Gateway");
+                         return;
+                     }
+                     int status = statusCode(response);
+                     if (status < 200 || status >= 300) {
+-                        // Includes 407: hand it to Chromium so its stock
+-                        // LoginPrompt can ask the user; the retry carries
+-                        // Proxy-Authorization and is forwarded as-is.
+                         writeAscii(clientOut, response + "\r\n\r\n");
+                         return;
+                     }
+@@ -213,14 +468,61 @@ final class LcProxyForwarder {
+                     writeAscii(upOut, "\r\n");
+                 }
+             }
+-            client.setSoTimeout(0);
+-            upstream.setSoTimeout(0);
++            client.setSoTimeout(TUNNEL_IDLE_TIMEOUT_MS);
++            upstream.setSoTimeout(TUNNEL_IDLE_TIMEOUT_MS);
++            tunnelStarted = true;
+             tunnel(client, upstream);
++        } catch (SocksAuthException e) {
++            if (!tunnelStarted) writeProxyAuthRequired(clientOut);
++        } catch (IOException e) {
++            if (!tunnelStarted) {
++                try {
++                    writeSimple(clientOut, 502, "Bad Gateway");
++                } catch (IOException ignored) {
++                }
++            }
+         } finally {
++            if (upstream != null) mSockets.remove(upstream);
+             closeQuietly(upstream);
+         }
+     }
+ 
++    private static boolean isWellFormedBasicAuth(String value) {
++        return decodeBasicAuth(value) != null;
++    }
++
++    private static String[] decodeBasicAuth(String value) {
++        if (value == null || value.length() > 8192) return null;
++        String[] parts = value.trim().split("\\s+", 2);
++        if (parts.length != 2 || !parts[0].equalsIgnoreCase("Basic")) {
++            return null;
++        }
++        try {
++            String decoded = new String(
++                    Base64.decode(parts[1], Base64.NO_WRAP),
++                    StandardCharsets.UTF_8);
++            int colon = decoded.indexOf(':');
++            if (colon < 0) return null;
++            String user = decoded.substring(0, colon);
++            String pass = decoded.substring(colon + 1);
++            if (containsControl(user) || containsControl(pass)
++                    || user.getBytes(StandardCharsets.UTF_8).length > 4096
++                    || pass.getBytes(StandardCharsets.UTF_8).length > 4096) {
++                return null;
++            }
++            return new String[] {user, pass};
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static void writeProxyAuthRequired(OutputStream out)
++            throws IOException {
++        writeAscii(out, "HTTP/1.1 407 Proxy Authentication Required\r\n"
++                + "Proxy-Authenticate: Basic realm=\"Life Changer proxy\"\r\n"
++                + "Content-Length: 0\r\nConnection: close\r\n\r\n");
++    }
++
+     private Socket openHttpProxy() throws IOException {
+         Socket socket = new Socket();
+         socket.setTcpNoDelay(true);
+@@ -241,8 +543,8 @@ final class LcProxyForwarder {
+         return socket;
+     }
+ 
+-    private Socket openSocks5(String targetHost, int targetPort)
+-            throws IOException {
++    private Socket openSocks5(String targetHost, int targetPort,
++            String user, String pass) throws IOException {
+         Socket socket = new Socket();
+         socket.setTcpNoDelay(true);
+         socket.connect(new InetSocketAddress(mHost, mPort),
+@@ -250,9 +552,11 @@ final class LcProxyForwarder {
+         socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
+         InputStream in = socket.getInputStream();
+         OutputStream out = socket.getOutputStream();
+-        boolean hasUser = !mUser.isEmpty();
+-        // Greeting: version 5, methods [no-auth] or [no-auth, user/pass].
+-        out.write(hasUser ? new byte[] {5, 2, 0, 2} : new byte[] {5, 1, 0});
++        boolean hasUser = !user.isEmpty();
++        // Greeting: offer ONLY user/pass when credentials are set, so
++        // the upstream cannot downgrade us to an unauthenticated
++        // session; no-auth only when the profile has no username.
++        out.write(hasUser ? new byte[] {5, 1, 2} : new byte[] {5, 1, 0});
+         out.flush();
+         int version = readByte(in);
+         int method = readByte(in);
+@@ -260,18 +564,19 @@ final class LcProxyForwarder {
+             throw new IOException("socks5 method rejected");
+         }
+         if (method == 2) {
+-            byte[] user = mUser.getBytes(StandardCharsets.UTF_8);
+-            byte[] pass = mPass.getBytes(StandardCharsets.UTF_8);
++            if (!hasUser) throw new IOException("socks5 auth unexpected");
++            byte[] userBytes = user.getBytes(StandardCharsets.UTF_8);
++            byte[] passBytes = pass.getBytes(StandardCharsets.UTF_8);
+             ByteArrayOutputStream auth = new ByteArrayOutputStream();
+             auth.write(1);
+-            auth.write(user.length);
+-            auth.write(user);
+-            auth.write(pass.length);
+-            auth.write(pass);
++            auth.write(userBytes.length);
++            auth.write(userBytes);
++            auth.write(passBytes.length);
++            auth.write(passBytes);
+             out.write(auth.toByteArray());
+             out.flush();
+             if (readByte(in) != 1 || readByte(in) != 0) {
+-                throw new IOException("socks5 auth rejected");
++                throw new SocksAuthException("socks5 auth rejected");
+             }
+         } else if (method != 0) {
+             throw new IOException("socks5 method unsupported");
+@@ -284,9 +589,13 @@ final class LcProxyForwarder {
+         request.write(1);
+         request.write(0);
+         byte[] ipv4 = parseIpv4(targetHost);
++        byte[] ipv6 = ipv4 == null ? parseIpv6(targetHost) : null;
+         if (ipv4 != null) {
+             request.write(1);
+             request.write(ipv4);
++        } else if (ipv6 != null) {
++            request.write(4);
++            request.write(ipv6);
+         } else {
+             byte[] host = stripBrackets(targetHost)
+                     .getBytes(StandardCharsets.UTF_8);
+@@ -354,24 +663,25 @@ final class LcProxyForwarder {
+         }
+     }
+ 
+-    /** Reads one header block byte by byte so no tunnel bytes are eaten. */
++    /** Reads one header block byte by byte so no tunnel bytes are
++     *  eaten. Accepts CRLF or bare LF line endings. Returns null on
++     *  EOF before any byte; throws when the block exceeds the cap. */
+     private static String readHeaderBlock(InputStream in) throws IOException {
+         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+-        int matched = 0;
++        int prev2 = -1;
++        int prev1 = -1;
+         int b;
+         while ((b = in.read()) >= 0) {
+             buffer.write(b);
+-            if (buffer.size() > MAX_HEADER_BYTES) return null;
+-            if ((matched == 0 && b == '\r') || (matched == 1 && b == '\n')
+-                    || (matched == 2 && b == '\r')
+-                    || (matched == 3 && b == '\n')) {
+-                matched++;
+-                if (matched == 4) break;
+-            } else if (b == '\r') {
+-                matched = 1;
+-            } else {
+-                matched = 0;
++            if (buffer.size() > MAX_HEADER_BYTES) {
++                throw new HeaderTooLargeException();
+             }
++            boolean blankLine = b == '\n'
++                    && (prev1 == '\n'
++                            || (prev2 == '\n' && prev1 == '\r'));
++            prev2 = prev1;
++            prev1 = b;
++            if (blankLine) break;
+         }
+         if (buffer.size() == 0) return null;
+         String text = new String(buffer.toByteArray(),
+@@ -427,8 +737,9 @@ final class LcProxyForwarder {
+     /** Returns {host, port} for host:port, [ipv6]:port or bare host. */
+     private static String[] splitHostPort(String authority, int defaultPort) {
+         String value = authority.trim();
+-        int at = value.lastIndexOf('@');
+-        if (at >= 0) value = value.substring(at + 1);
++        if (value.contains("@")) {
++            return new String[] {"", "-1"};
++        }
+         if (value.startsWith("[")) {
+             int close = value.indexOf(']');
+             if (close > 0) {
+@@ -464,12 +775,14 @@ final class LcProxyForwarder {
+         return new String[] {hostPort[0], hostPort[1], path};
+     }
+ 
++    /** Invalid explicit port = -1 (caller rejects with 400); never
++     *  silently substitute the default port for a malformed target. */
+     private static int parsePort(String text, int fallback) {
+         try {
+             int port = Integer.parseInt(text.trim());
+-            return port > 0 && port <= 65535 ? port : fallback;
++            return port > 0 && port <= 65535 ? port : -1;
+         } catch (Exception e) {
+-            return fallback;
++            return -1;
+         }
+     }
+ 
+@@ -492,6 +805,18 @@ final class LcProxyForwarder {
+         return out;
+     }
+ 
++    private static byte[] parseIpv6(String host) {
++        String value = stripBrackets(host);
++        if (!value.contains(":")) return null;
++        try {
++            InetAddress address = InetAddress.getByName(value);
++            byte[] bytes = address.getAddress();
++            return bytes.length == 16 ? bytes : null;
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
+     static String stripBrackets(String host) {
+         if (host != null && host.startsWith("[") && host.endsWith("]")) {
+             return host.substring(1, host.length() - 1);
+@@ -524,4 +849,12 @@ final class LcProxyForwarder {
+         } catch (IOException ignored) {
+         }
+     }
++
++    private static void closeQuietly(ServerSocket socket) {
++        if (socket == null) return;
++        try {
++            socket.close();
++        } catch (IOException ignored) {
++        }
++    }
+ }
+# Life Changer fingerprint audit fixes (0004)
+# Base: Chromium 159.0.8154.112 after 0001+0002+0003.
+# Verified by applying to the stock 159 files touched here after the
+# relevant 0002/0003 hunks; see REPORT.md in the same directory.
+# Not committed, not built/run as part of this audit.
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index 6725be0..78619dc 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -230,6 +230,7 @@ bool GetWebglCaps(WebglCaps* caps) {
+   const std::string& gpu = persona.gpu;
+   WebglCaps result;
+   if (Contains(gpu, "Adreno")) {
++    // All preset Adreno (610..750) are 16K-texture parts.
+     result.max_texture_size = 16384;
+     result.max_cube_map_texture_size = 16384;
+     result.max_renderbuffer_size = 16384;
+@@ -237,10 +238,21 @@ bool GetWebglCaps(WebglCaps* caps) {
+     result.max_draw_buffers = 8;
+     result.max_color_attachments = 8;
+     result.uniform_buffer_offset_alignment = 256;
++    result.max_compute_workgroup_storage_size = 32768;
+   } else if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
+     result.medium_float_range = 14;
+-    if (Contains(gpu, "G52") || Contains(gpu, "G57")) {
++    // Model tiers from the preset database (29 GPU strings): Bifrost
++    // G52 and early Valhall G57/G68 are low-tier; G77/G78 and the
++    // G610/G615/G710/G715/Immortalis-G720 generation sit above them.
++    // Array-layer values are conservative ANGLE-era buckets, still
++    // host-clamped at every call site; verify against a device table
++    // before treating them as measured caps.
++    if (Contains(gpu, "G52") || Contains(gpu, "G57") ||
++        Contains(gpu, "G68")) {
+       result.max_anisotropy = 8.0f;
++      result.max_array_texture_layers = 256;
++    } else {
++      result.max_array_texture_layers = 1024;
+     }
+   } else if (Contains(gpu, "Xclipse")) {
+     // Xclipse 920/940 (RDNA2) report desktop-class texture sizes;
+@@ -250,10 +262,16 @@ bool GetWebglCaps(WebglCaps* caps) {
+       result.max_cube_map_texture_size = 16384;
+       result.max_renderbuffer_size = 16384;
+       result.max_viewport_dim = 16384;
++      result.max_compute_workgroup_storage_size = 32768;
++    } else {
++      result.max_anisotropy = 8.0f;
++      result.max_array_texture_layers = 256;
+     }
+     result.uniform_buffer_offset_alignment = 256;
+   } else if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
++    // Only preset PowerVR is GE8320 (low tier).
+     result.max_anisotropy = 8.0f;
++    result.max_array_texture_layers = 256;
+   } else {
+     return false;
+   }
+@@ -317,4 +335,70 @@ void NoiseRect(double* x, double* y, double* width, double* height) {
+   }
+ }
+ 
++std::string WebgpuVendor() {
++  const std::string& gpu = GetPersona().gpu;
++  if (Contains(gpu, "Adreno")) {
++    return "qualcomm";
++  }
++  if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    return "arm";
++  }
++  if (Contains(gpu, "Xclipse")) {
++    return "samsung";
++  }
++  if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
++    return "img-tec";
++  }
++  return std::string();
++}
++
++std::string WebgpuArchitecture() {
++  const std::string& gpu = GetPersona().gpu;
++  if (Contains(gpu, "Adreno")) {
++    // First digit of the model number selects the Dawn bucket:
++    // 610/613/619/642L -> adreno-6xx, 710..750 -> adreno-7xx.
++    for (char c : gpu) {
++      if (c >= '0' && c <= '9') {
++        return c == '6' ? "adreno-6xx" : "adreno-7xx";
++      }
++    }
++    return "adreno-7xx";
++  }
++  if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    // G52 is Bifrost; G57 and everything newer in the preset
++    // database (incl. Immortalis-G720) is Valhall-generation.
++    return Contains(gpu, "G52") ? "bifrost" : "valhall";
++  }
++  if (Contains(gpu, "Xclipse")) {
++    return "xclipse";  // TODO: confirm Dawn bucket string on device.
++  }
++  if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
++    return "powervr";  // TODO: confirm Dawn bucket string on device.
++  }
++  return std::string();
++}
++
++int PixelNoiseDelta(uint64_t salt, int64_t x, int64_t y, int channel) {
++  if (channel < 0 || channel > 2) {
++    return 0;
++  }
++  const uint64_t hash = NoiseHash(salt, x, y);
++  // {-1, 0, +1}: a delta on every channel of every pixel (the old
++  // +-1-only scheme) is itself a statistical tell on solid fills.
++  return static_cast<int>((hash >> (channel * 8)) % 3) - 1;
++}
++
++std::string FakeMediaIdForReal(const std::string& kind,
++                               const std::string& real_id) {
++  if (real_id.empty() || real_id == "default" ||
++      real_id == "communications" || !GetPersona().valid) {
++    return real_id;
++  }
++  const std::string candidate = FakeMediaId(kind, real_id);
++  AutoLock guard(MediaIdLock());
++  const auto it = MediaIdMap().find(candidate);
++  return (it != MediaIdMap().end() && it->second == real_id) ? candidate
++                                                             : real_id;
++}
++
+ }  // namespace base::lc
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+index 06054c0..7833c29 100644
+--- a/base/lc_persona.h
++++ b/base/lc_persona.h
+@@ -149,6 +149,9 @@ struct BASE_EXPORT WebglCaps {
+   float max_anisotropy = 16.0f;
+   float point_size_max = 511.0f;
+   float max_texture_lod_bias = 2.0f;
++  // WebGPU maxComputeWorkgroupStorageSize bucket of the preset family
++  // (16 KiB Mali/PowerVR/low Xclipse, 32 KiB Adreno/Xclipse 920+).
++  int max_compute_workgroup_storage_size = 16384;
+ };
+ 
+ // Fills |caps| for the preset GPU family. Returns false when there
+@@ -176,6 +179,28 @@ BASE_EXPORT void NoiseRect(double* x,
+                            double* width,
+                            double* height);
+ 
++// WebGPU adapter identity in stock Dawn format: lowercase vendor
++// ("qualcomm"/"arm"/"samsung"/"img-tec") and architecture bucket
++// ("adreno-6xx"/"adreno-7xx"/"bifrost"/"valhall"/"xclipse"/"powervr"),
++// never the WebGL strings. Empty when the GPU family is unknown.
++BASE_EXPORT std::string WebgpuVendor();
++BASE_EXPORT std::string WebgpuArchitecture();
++
++// Shared canvas/readPixels pixel delta in {-1, 0, +1} for semantic
++// channel 0=R, 1=G, 2=B at absolute coordinate (x, y). One helper so
++// the canvas encode, getImageData and readPixels paths cannot drift
++// apart in hash or channel order (BGRA callers map byte order first).
++BASE_EXPORT int PixelNoiseDelta(uint64_t salt, int64_t x, int64_t y,
++                                int channel);
++
++// Inverse of the fake->real registry for one known real id: returns
++// the registered fake id for (kind, real_id), or real_id unchanged
++// when it was never enumerated (or is already fake/default/empty).
++// Used to scrub getConstraints() after applyConstraints stored the
++// translated real id.
++BASE_EXPORT std::string FakeMediaIdForReal(const std::string& kind,
++                                           const std::string& real_id);
++
+ }  // namespace base::lc
+ 
+ #endif  // BASE_LC_PERSONA_H_
+diff --git a/third_party/blink/renderer/core/dom/geometry_utils.cc b/third_party/blink/renderer/core/dom/geometry_utils.cc
+index 36effaa..c2e3df4 100644
+--- a/third_party/blink/renderer/core/dom/geometry_utils.cc
++++ b/third_party/blink/renderer/core/dom/geometry_utils.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/dom/geometry_utils.h"
+ 
++#include "base/lc_persona.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_box_quad_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_convert_coordinate_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_css_box_type.h"
+@@ -294,6 +295,49 @@ void UpdateLayoutForGeometryNodes(const Node* source, const Node* target) {
+   }
+ }
+ 
++// Life Changer rect noise for the GeometryUtils mixin, applied only
++// at the web-facing entry points below (the LayoutObject overloads
++// stay exact for internal callers). Only axis-aligned quads are
++// noised, rebuilding the points from the NoiseRect result so a
++// border-box quad agrees exactly with getBoundingClientRect for the
++// same geometry; rotated/flipped quads and convertPointFromNode
++// keep stock values (known residual: their exact geometry can still
++// be read, but noising them independently would distort the shape /
++// break point<->rect corner agreement). DOMQuadPoint::setX/setY
++// invalidate the quad's bounds cache, so getBounds() stays in sync.
++void LcNoiseQuad(DOMQuad* quad) {
++  if (!quad) {
++    return;
++  }
++  double x1 = quad->p1()->x();
++  double y1 = quad->p1()->y();
++  double x2 = quad->p2()->x();
++  double y2 = quad->p2()->y();
++  double x3 = quad->p3()->x();
++  double y3 = quad->p3()->y();
++  double x4 = quad->p4()->x();
++  double y4 = quad->p4()->y();
++  if (x1 != x4 || x2 != x3 || y1 != y2 || y3 != y4) {
++    return;  // Rotated or skewed.
++  }
++  double x = x1;
++  double y = y1;
++  double width = x3 - x1;
++  double height = y3 - y1;
++  if (width < 0 || height < 0) {
++    return;  // Flipped.
++  }
++  base::lc::NoiseRect(&x, &y, &width, &height);
++  quad->p1()->setX(x);
++  quad->p1()->setY(y);
++  quad->p2()->setX(x + width);
++  quad->p2()->setY(y);
++  quad->p3()->setX(x + width);
++  quad->p3()->setY(y + height);
++  quad->p4()->setX(x);
++  quad->p4()->setY(y + height);
++}
++
+ }  // namespace
+ 
+ LayoutObject* GetLayoutObjectFromGeometryNode(
+@@ -340,8 +384,13 @@ HeapVector<Member<DOMQuad>> GetBoxQuads(Node* source_node,
+         "Cannot get box quads relative to a node with no associated box.");
+     return {};
+   }
+-  return GetBoxQuads(GetLayoutObject(source_node, source_pseudo),
+-                     GetBoxType(options), relative_to);
++  HeapVector<Member<DOMQuad>> result =
++      GetBoxQuads(GetLayoutObject(source_node, source_pseudo),
++                  GetBoxType(options), relative_to);
++  for (auto& quad : result) {
++    LcNoiseQuad(quad.Get());
++  }
++  return result;
+ }
+ 
+ DOMQuad* ConvertQuadFromNode(
+@@ -364,9 +413,12 @@ DOMQuad* ConvertQuadFromNode(
+                                       exception_state)) {
+     return nullptr;
+   }
+-  return ConvertQuadFromNode(DOMQuad::fromQuad(quad), from_layout,
+-                             target_layout, GetFromBoxType(options),
+-                             GetToBoxType(options));
++  DOMQuad* result =
++      ConvertQuadFromNode(DOMQuad::fromQuad(quad), from_layout,
++                          target_layout, GetFromBoxType(options),
++                          GetToBoxType(options));
++  LcNoiseQuad(result);
++  return result;
+ }
+ 
+ DOMQuad* ConvertRectFromNode(
+@@ -389,8 +441,11 @@ DOMQuad* ConvertRectFromNode(
+                                       exception_state)) {
+     return nullptr;
+   }
+-  return ConvertRectFromNode(rect, from_layout, target_layout,
+-                             GetFromBoxType(options), GetToBoxType(options));
++  DOMQuad* result =
++      ConvertRectFromNode(rect, from_layout, target_layout,
++                          GetFromBoxType(options), GetToBoxType(options));
++  LcNoiseQuad(result);
++  return result;
+ }
+ 
+ DOMPoint* ConvertPointFromNode(
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
+index e1c0b1e..1df6b86 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h"
+ 
++#include <algorithm>
++
++#include "base/lc_persona.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
+ 
+@@ -16,7 +19,18 @@ IntersectionObserverEntry::IntersectionObserverEntry(
+     : geometry_(geometry), time_(time), target_(target) {}
+ 
+ DOMRectReadOnly* IntersectionObserverEntry::boundingClientRect() const {
+-  return DOMRectReadOnly::FromRectF(geometry_.TargetRect());
++  // Life Changer: same NoiseRect as getBoundingClientRect, so the
++  // two agree for identical geometry. rootBounds below stays exact
++  // (it must agree with innerWidth/innerHeight) and
++  // intersectionRatio stays stock (derived from exact geometry; the
++  // noised rects imply a ratio within ~0.01px of it).
++  const gfx::RectF rect = geometry_.TargetRect();
++  double x = rect.x();
++  double y = rect.y();
++  double width = rect.width();
++  double height = rect.height();
++  base::lc::NoiseRect(&x, &y, &width, &height);
++  return DOMRectReadOnly::Create(x, y, width, height);
+ }
+ 
+ DOMRectReadOnly* IntersectionObserverEntry::rootBounds() const {
+@@ -26,7 +40,31 @@ DOMRectReadOnly* IntersectionObserverEntry::rootBounds() const {
+ }
+ 
+ DOMRectReadOnly* IntersectionObserverEntry::intersectionRect() const {
+-  return DOMRectReadOnly::FromRectF(geometry_.IntersectionRect());
++  const gfx::RectF rect = geometry_.IntersectionRect();
++  if (rect.width() <= 0 || rect.height() <= 0) {
++    // Empty/edge intersection keeps its exact stock value (an
++    // all-zero rect for non-intersecting entries must stay zero).
++    return DOMRectReadOnly::FromRectF(rect);
++  }
++  // Noise both rects (identical geometry gets the identical delta,
++  // so fully-visible entries stay self-consistent), then clamp the
++  // intersection edges inside the noised bounding rect.
++  const gfx::RectF bounding = geometry_.TargetRect();
++  double bx = bounding.x();
++  double by = bounding.y();
++  double bw = bounding.width();
++  double bh = bounding.height();
++  base::lc::NoiseRect(&bx, &by, &bw, &bh);
++  double x = rect.x();
++  double y = rect.y();
++  double width = rect.width();
++  double height = rect.height();
++  base::lc::NoiseRect(&x, &y, &width, &height);
++  const double left = std::max(x, bx);
++  const double top = std::max(y, by);
++  const double right = std::max(left, std::min(x + width, bx + bw));
++  const double bottom = std::max(top, std::min(y + height, by + bh));
++  return DOMRectReadOnly::Create(left, top, right - left, bottom - top);
+ }
+ 
+ void IntersectionObserverEntry::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc b/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc
+index c0dceff..29f6d1f 100644
+--- a/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc
++++ b/third_party/blink/renderer/modules/audio_output_devices/html_media_element_audio_output_device.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ 
+ #include "base/functional/callback_helpers.h"
++#include "base/lc_persona.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/public/platform/web_set_sink_id_callbacks.h"
+ #include "third_party/blink/public/web/modules/media/audio/audio_device_factory.h"
+@@ -114,10 +115,19 @@ void SetSinkIdResolver::Start() {
+ void SetSinkIdResolver::DoSetSinkId() {
+   auto set_sink_id_completion_callback =
+       BindOnce(&SetSinkIdResolver::OnSetSinkIdComplete, WrapPersistent(this));
++  // Life Changer: sink_id_ stays the fake id enumerateDevices handed
++  // out (it is what element.sinkId reports back, and what
++  // DidAudioOutputSinkChanged observers expect as the hashed id);
++  // only the player / authorization calls see the real device.
++  String real_sink_id = sink_id_;
++  if (base::lc::GetPersona().valid && !real_sink_id.empty()) {
++    real_sink_id = String::FromUtf8(
++        base::lc::ResolveMediaId(real_sink_id.Utf8()));
++  }
+   WebMediaPlayer* web_media_player = element_->GetWebMediaPlayer();
+   if (web_media_player) {
+     if (web_media_player->SetSinkId(
+-            sink_id_, std::move(set_sink_id_completion_callback))) {
++            real_sink_id, std::move(set_sink_id_completion_callback))) {
+       element_->DidAudioOutputSinkChanged(sink_id_);
+     }
+     return;
+@@ -132,12 +142,13 @@ void SetSinkIdResolver::DoSetSinkId() {
+   if (WebLocalFrameImpl* web_frame = WebLocalFrameImpl::FromFrame(
+           To<LocalDOMWindow>(context)->GetFrame())) {
+     std::optional<media::OutputDeviceStatus> status =
+-        web_frame->Client()->CheckIfAudioSinkExistsAndIsAuthorized(sink_id_);
++        web_frame->Client()->CheckIfAudioSinkExistsAndIsAuthorized(
++            real_sink_id);
+ 
+     if (!status.has_value()) {
+       status = AudioDeviceFactory::GetInstance()
+                    ->GetOutputDeviceInfo(web_frame->GetLocalFrameToken(),
+-                                         sink_id_.Utf8())
++                                         real_sink_id.Utf8())
+                    .device_status();
+     }
+     std::move(ConvertToOutputDeviceStatusCB(
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 9425c00..307933a 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1520,26 +1520,31 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+     } else {
+       // Life Changer canvas noise on the readback copy, using the
+       // same seed+absolute-coordinate hash as the encode path so
+-      // getImageData and toDataURL agree.
++      // getImageData and toDataURL agree. Opaque pixels only: this
++      // pixmap is unpremultiplied while the encode pixmap is
++      // premultiplied, so perturbing alpha<255 cannot agree between
++      // the two paths and amplifies as alpha drops.
+       const base::lc::Persona& persona = base::lc::GetPersona();
+       if (persona.valid && persona.canvas_noise &&
+           image_data_pixmap.addr() &&
+           (image_data_pixmap.colorType() == kRGBA_8888_SkColorType ||
+            image_data_pixmap.colorType() == kBGRA_8888_SkColorType)) {
++        const bool lc_bgra =
++            image_data_pixmap.colorType() == kBGRA_8888_SkColorType;
+         for (int y = 0; y < image_data_pixmap.height(); ++y) {
+           uint8_t* row = static_cast<uint8_t*>(
+                              image_data_pixmap.writable_addr()) +
+                          y * image_data_pixmap.rowBytes();
+           for (int x = 0; x < image_data_pixmap.width(); ++x) {
+             uint8_t* pixel = row + x * 4;
+-            if (pixel[3] == 0) {
++            if (pixel[3] != 255) {
+               continue;
+             }
+-            uint64_t hash =
+-                base::lc::NoiseHash(0xca11a5ull, sx + x, sy + y);
+             for (int channel = 0; channel < 3; ++channel) {
+-              int delta =
+-                  static_cast<int>((hash >> (channel * 8)) & 1) ? 1 : -1;
++              // Semantic RGB channel, independent of byte order.
++              const int semantic = lc_bgra ? 2 - channel : channel;
++              int delta = base::lc::PixelNoiseDelta(
++                  0xca11a5ull, sx + x, sy + y, semantic);
+               int value = static_cast<int>(pixel[channel]) + delta;
+               if (value < 0) {
+                 value = 0;
+diff --git a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+index 53b4f49..847488e 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+@@ -135,6 +135,55 @@ MediaConstraints LcResolveConstraints(const MediaConstraints& constraints) {
+   return mapped;
+ }
+ 
++// Inverse direction for getConstraints(): applyConstraints stores
++// the translated (real-id) constraints on success
++// (ApplyConstraintsRequest::RequestSucceeded -> SetConstraints), so
++// without this scrub track.getConstraints() leaks the real
++// device/group id even though enumerate/getSettings/getCapabilities
++// all report fake ids. FakeMediaIdForReal only rewrites ids whose
++// fake form is registered, so already-fake ids (initial constraints
++// from getUserMedia, clones) pass through unchanged instead of
++// being double-faked. Applied both when storing
++// (SetConstraintsInternal) and when reading (getConstraints), so a
++// mapping registered after the track was created still scrubs.
++void LcFakeStringConstraint(StringConstraint* constraint,
++                            const char* kind) {
++  if (constraint->HasExact()) {
++    Vector<String> mapped;
++    for (const String& id : constraint->Exact()) {
++      mapped.push_back(String::FromUtf8(
++          base::lc::FakeMediaIdForReal(kind, id.Utf8())));
++    }
++    constraint->SetExact(mapped);
++  }
++  if (constraint->HasIdeal()) {
++    Vector<String> mapped;
++    for (const String& id : constraint->Ideal()) {
++      mapped.push_back(String::FromUtf8(
++          base::lc::FakeMediaIdForReal(kind, id.Utf8())));
++    }
++    constraint->SetIdeal(mapped);
++  }
++}
++
++MediaConstraints LcFakeConstraints(const MediaConstraints& constraints,
++                                   const char* kind) {
++  if (constraints.IsNull() || !base::lc::GetPersona().valid) {
++    return constraints;
++  }
++  MediaTrackConstraintSetPlatform basic = constraints.Basic();
++  LcFakeStringConstraint(&basic.device_id, kind);
++  LcFakeStringConstraint(&basic.group_id, "group");
++  Vector<MediaTrackConstraintSetPlatform> advanced = constraints.Advanced();
++  for (MediaTrackConstraintSetPlatform& set : advanced) {
++    LcFakeStringConstraint(&set.device_id, kind);
++    LcFakeStringConstraint(&set.group_id, "group");
++  }
++  MediaConstraints mapped;
++  mapped.Initialize(basic, advanced);
++  return mapped;
++}
++
+ // The set of constrainable properties for image capture is available at
+ // https://w3c.github.io/mediacapture-image/#constrainable-properties
+ // TODO(guidou): Integrate image-capture constraints processing with the
+@@ -696,7 +745,8 @@ MediaTrackConstraints* MediaStreamTrackImpl::getConstraints() const {
+     }
+   }
+ 
+-  return media_constraints_impl::ConvertConstraints(constraints_);
++  return media_constraints_impl::ConvertConstraints(LcFakeConstraints(
++      constraints_, LcTrackKind(component_->GetSourceType())));
+ }
+ 
+ MediaTrackSettings* MediaStreamTrackImpl::getSettings() const {
+@@ -931,7 +981,8 @@ void MediaStreamTrackImpl::SetConstraints(const MediaConstraints& constraints) {
+ void MediaStreamTrackImpl::SetConstraintsInternal(
+     const MediaConstraints& constraints,
+     bool initial_values) {
+-  constraints_ = constraints;
++  constraints_ = LcFakeConstraints(
++      constraints, LcTrackKind(component_->GetSourceType()));
+ 
+   if (!initial_values) {
+     return;
+diff --git a/third_party/blink/renderer/modules/sensor/accelerometer.cc b/third_party/blink/renderer/modules/sensor/accelerometer.cc
+index f66958e..41fa6cd 100644
+--- a/third_party/blink/renderer/modules/sensor/accelerometer.cc
++++ b/third_party/blink/renderer/modules/sensor/accelerometer.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/sensor/accelerometer.h"
+ 
++#include "base/lc_persona.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ 
+ using device::mojom::blink::SensorType;
+@@ -41,19 +42,19 @@ Accelerometer::Accelerometer(
+ 
+ std::optional<double> Accelerometer::x() const {
+   if (hasReading())
+-    return GetReading().accel.x;
++    return base::lc::QuantizeSensor(GetReading().accel.x, 0.01);
+   return std::nullopt;
+ }
+ 
+ std::optional<double> Accelerometer::y() const {
+   if (hasReading())
+-    return GetReading().accel.y;
++    return base::lc::QuantizeSensor(GetReading().accel.y, 0.01);
+   return std::nullopt;
+ }
+ 
+ std::optional<double> Accelerometer::z() const {
+   if (hasReading())
+-    return GetReading().accel.z;
++    return base::lc::QuantizeSensor(GetReading().accel.z, 0.01);
+   return std::nullopt;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/sensor/gyroscope.cc b/third_party/blink/renderer/modules/sensor/gyroscope.cc
+index 7dde6a2..8eeff45 100644
+--- a/third_party/blink/renderer/modules/sensor/gyroscope.cc
++++ b/third_party/blink/renderer/modules/sensor/gyroscope.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/sensor/gyroscope.h"
+ 
++#include "base/lc_persona.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ 
+ using device::mojom::blink::SensorType;
+@@ -35,19 +36,25 @@ Gyroscope::Gyroscope(ExecutionContext* execution_context,
+ 
+ std::optional<double> Gyroscope::x() const {
+   if (hasReading())
+-    return GetReading().gyro.x;
++    // 0.1 deg/s expressed in rad/s, matching DeviceMotion.
++    return base::lc::QuantizeSensor(GetReading().gyro.x,
++                                     0.0017453292519943296);
+   return std::nullopt;
+ }
+ 
+ std::optional<double> Gyroscope::y() const {
+   if (hasReading())
+-    return GetReading().gyro.y;
++    // 0.1 deg/s expressed in rad/s, matching DeviceMotion.
++    return base::lc::QuantizeSensor(GetReading().gyro.y,
++                                     0.0017453292519943296);
+   return std::nullopt;
+ }
+ 
+ std::optional<double> Gyroscope::z() const {
+   if (hasReading())
+-    return GetReading().gyro.z;
++    // 0.1 deg/s expressed in rad/s, matching DeviceMotion.
++    return base::lc::QuantizeSensor(GetReading().gyro.z,
++                                     0.0017453292519943296);
+   return std::nullopt;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/sensor/magnetometer.cc b/third_party/blink/renderer/modules/sensor/magnetometer.cc
+index ed5ef06..9f322cd 100644
+--- a/third_party/blink/renderer/modules/sensor/magnetometer.cc
++++ b/third_party/blink/renderer/modules/sensor/magnetometer.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/sensor/magnetometer.h"
+ 
++#include "base/lc_persona.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ 
+ using device::mojom::blink::SensorType;
+@@ -36,19 +37,19 @@ Magnetometer::Magnetometer(ExecutionContext* execution_context,
+ 
+ std::optional<double> Magnetometer::x() const {
+   if (hasReading())
+-    return GetReading().magn.x;
++    return base::lc::QuantizeSensor(GetReading().magn.x, 0.1);
+   return std::nullopt;
+ }
+ 
+ std::optional<double> Magnetometer::y() const {
+   if (hasReading())
+-    return GetReading().magn.y;
++    return base::lc::QuantizeSensor(GetReading().magn.y, 0.1);
+   return std::nullopt;
+ }
+ 
+ std::optional<double> Magnetometer::z() const {
+   if (hasReading())
+-    return GetReading().magn.z;
++    return base::lc::QuantizeSensor(GetReading().magn.z, 0.1);
+   return std::nullopt;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/sensor/orientation_sensor.cc b/third_party/blink/renderer/modules/sensor/orientation_sensor.cc
+index 84085ea..e5af258 100644
+--- a/third_party/blink/renderer/modules/sensor/orientation_sensor.cc
++++ b/third_party/blink/renderer/modules/sensor/orientation_sensor.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/sensor/orientation_sensor.h"
+ 
++#include "base/lc_persona.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_dommatrix_float32array_float64array.h"
+ #include "third_party/blink/renderer/core/geometry/dom_matrix.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+@@ -17,7 +18,14 @@ std::optional<Vector<double>> OrientationSensor::quaternion() {
+   if (!hasReading())
+     return std::nullopt;
+   const auto& quat = GetReading().orientation_quat;
+-  return Vector<double>({quat.x, quat.y, quat.z, quat.w});
++  // Quantize identically in quaternion() and PopulateMatrixInternal
++  // so the two stay mutually consistent; deliberately not
++  // renormalized for that reason (norm deviates by <0.001).
++  return Vector<double>(
++      {base::lc::QuantizeSensor(quat.x, 0.001),
++       base::lc::QuantizeSensor(quat.y, 0.001),
++       base::lc::QuantizeSensor(quat.z, 0.001),
++       base::lc::QuantizeSensor(quat.w, 0.001)});
+ }
+ 
+ template <typename T>
+@@ -96,7 +104,11 @@ void OrientationSensor::PopulateMatrixInternal(
+ 
+   const auto& quat = GetReading().orientation_quat;
+ 
+-  DoPopulateMatrix(target_matrix, quat.x, quat.y, quat.z, quat.w);
++  DoPopulateMatrix(target_matrix,
++                   base::lc::QuantizeSensor(quat.x, 0.001),
++                   base::lc::QuantizeSensor(quat.y, 0.001),
++                   base::lc::QuantizeSensor(quat.z, 0.001),
++                   base::lc::QuantizeSensor(quat.w, 0.001));
+ }
+ 
+ void OrientationSensor::populateMatrix(
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+index 2640cbb..c6178ab 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -6,8 +6,10 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <string>
+ 
+ #include "base/functional/callback_helpers.h"
++#include "base/lc_persona.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/strings/strcat.h"
+@@ -111,6 +113,23 @@ enum class AudioContextInterruptionType {
+   kMaxValue = kFrameHiddenWhilePlaying
+ };
+ 
++// Life Changer: AudioContext keeps the fake sink id enumerateDevices
++// handed out in sink_descriptor_ (so the sinkId getter, sinkchange
++// and error messages report the enumerated id); only the descriptor
++// handed to the destination node is translated back to the real
++// device. Silent/default descriptors pass through unchanged.
++WebAudioSinkDescriptor LcRealSinkDescriptor(
++    const WebAudioSinkDescriptor& descriptor) {
++  if (!base::lc::GetPersona().valid ||
++      descriptor.Type() == WebAudioSinkDescriptor::AudioSinkType::kSilent ||
++      descriptor.IsDefaultSinkId()) {
++    return descriptor;
++  }
++  String real_sink_id = String::FromUtf8(
++      base::lc::ResolveMediaId(descriptor.SinkId().Utf8()));
++  return WebAudioSinkDescriptor(real_sink_id, descriptor.Token());
++}
++
+ void RecordAudioContextOperation(AudioContextOperation operation) {
+   base::UmaHistogramEnumeration("WebAudio.AudioContext.Operation", operation);
+ }
+@@ -302,7 +321,8 @@ void AudioContext::SetSinkIdResolver::Start() {
+           &RealtimeAudioDestinationNode::SetSinkDescriptor,
+           WrapWeakPersistent(
+               static_cast<RealtimeAudioDestinationNode*>(audio_destination)),
+-          sink_descriptor_, std::move(set_sink_id_completion_callback));
++          LcRealSinkDescriptor(sink_descriptor_),
++          std::move(set_sink_id_completion_callback));
+       audio_context_->GetExecutionContext()
+           ->GetTaskRunner(TaskType::kInternalMediaRealTime)
+           ->PostTask(FROM_HERE, std::move(set_sink_descriptor_callback));
+@@ -661,8 +681,8 @@ AudioContext::AudioContext(LocalDOMWindow& window,
+   is_frame_hidden_ = frame->IsHiddenForMediaPlayback();
+ 
+   destination_node_ = RealtimeAudioDestinationNode::Create(
+-      this, sink_descriptor_, latency_hint, sample_rate,
+-      update_echo_cancellation_on_first_start);
++      this, LcRealSinkDescriptor(sink_descriptor_), latency_hint,
++      sample_rate, update_echo_cancellation_on_first_start);
+ 
+   TRACE_EVENT2("webaudio", "AudioContext::AudioContext", "UUID", Uuid(),
+                "AutoplayPolicy", static_cast<int>(GetAutoplayPolicy()));
+@@ -2153,6 +2173,15 @@ void AudioContext::OnDevicesChanged(mojom::blink::MediaDeviceType device_type,
+         output_device_ids_.insert(g_empty_string);
+         output_device_ids_.insert(
+             String(media::AudioDeviceDescription::kDefaultDeviceId));
++      } else if (base::lc::GetPersona().valid) {
++        // Life Changer: validation (IsValidSinkDescriptor) compares
++        // against the fake ids web content was handed, and this
++        // enumeration registers fake -> real so setSinkId can
++        // translate even without a prior enumerateDevices call.
++        std::string fake_id =
++            base::lc::FakeMediaId("audiooutput", device.device_id);
++        base::lc::RegisterMediaId(fake_id, device.device_id);
++        output_device_ids_.insert(String::FromUtf8(fake_id));
+       } else {
+         output_device_ids_.insert(String::FromUtf8(device.device_id));
+       }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 8fb7dfc..49ff080 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -330,10 +330,11 @@ void LcNoiseReadPixels(uint8_t* data,
+       alpha_channel = 1;
+       break;
+     case GL_RED:
+-    case GL_ALPHA:
+     case GL_LUMINANCE:
+       channels = 1;
+       break;
++    // GL_ALPHA falls through to default: the alpha channel itself is
++    // never noised, same rule as canvas.
+     default:
+       return;
+   }
+@@ -356,19 +357,19 @@ void LcNoiseReadPixels(uint8_t* data,
+     uint8_t* pixels = data + offset;
+     for (GLsizei col = 0; col < width; ++col) {
+       uint8_t* pixel = pixels + static_cast<size_t>(col) * channels;
+-      if (alpha_channel >= 0 && pixel[alpha_channel] == 0) {
+-        continue;
+-      }
+-      if (format == GL_ALPHA && pixel[0] == 0) {
++      // Opaque only when the format carries alpha, same rule as
++      // canvas; alpha-less formats (RGB/RG/RED/LUMINANCE) always run.
++      if (alpha_channel >= 0 && pixel[alpha_channel] != 255) {
+         continue;
+       }
+-      uint64_t hash = base::lc::NoiseHash(0x12ead5ull, x + col, y + row);
+       for (int channel = 0; channel < channels; ++channel) {
+         if (channel == alpha_channel) {
+           continue;
+         }
+-        int delta =
+-            static_cast<int>((hash >> (channel * 8)) & 1) ? 1 : -1;
++        // Channel index is already semantic here (GL order is
++        // R,G,B[,A]; luminance rides the R slot).
++        int delta = base::lc::PixelNoiseDelta(0x12ead5ull, x + col,
++                                              y + row, channel);
+         int value = static_cast<int>(pixel[channel]) + delta;
+         if (value < 0) {
+           value = 0;
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index 1e97596..98d1e62 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -100,11 +100,17 @@ GPUAdapter::GPUAdapter(
+   vendor_ = String::FromUtf8(info.vendor);
+   architecture_ = String::FromUtf8(info.architecture);
+   // Life Changer: WebGPU adapter identity coherent with the preset
+-  // GPU and the WebGL strings.
++  // GPU, in stock Dawn format (lowercase vendor, architecture
++  // bucket). The WebGL strings ("Qualcomm", "Adreno (TM) 710") never
++  // occur in adapter.info on stock Chrome.
+   if (base::lc::GetPersona().valid &&
+       !base::lc::GetPersona().gpu.empty()) {
+-    vendor_ = String::FromUtf8(base::lc::WebglVendor());
+-    architecture_ = String::FromUtf8(base::lc::GetPersona().gpu);
++    const std::string lc_vendor = base::lc::WebgpuVendor();
++    if (!lc_vendor.empty()) {
++      vendor_ = String::FromUtf8(lc_vendor);
++      architecture_ =
++          String::FromUtf8(base::lc::WebgpuArchitecture());
++    }
+   }
+   if (info.deviceID <= 0xffff) {
+     device_ = Format("0x{:04x}", info.deviceID);
+@@ -113,6 +119,16 @@ GPUAdapter::GPUAdapter(
+   }
+   description_ = String::FromUtf8(info.device);
+   driver_ = String::FromUtf8(info.description);
++  // Life Changer: device/description/driver are host identity. Stock
++  // Chrome only exposes them under WebGPUDeveloperFeatures (see
++  // CreateAdapterInfoForAdapter), but clear them unconditionally so
++  // no path can leak the real GPU model.
++  if (base::lc::GetPersona().valid &&
++      !base::lc::GetPersona().gpu.empty()) {
++    device_ = String();
++    description_ = String();
++    driver_ = String();
++  }
+   if (supportsPropertiesD3D) {
+     d3d_shader_model_ = d3dProperties.shaderModel;
+   }
+@@ -127,6 +143,10 @@ GPUAdapter::GPUAdapter(
+ 
+   GPUSupportedLimits::ComboLimits limits;
+   GetHandle().GetLimits(limits.GetLinked());
++  // Life Changer: clamp reported limits to the preset GPU family
++  // (shared with GPUDevice::Initialize so adapter.limits and
++  // device.limits cannot disagree).
++  GPUSupportedLimits::ClampLimitsForPersona(&limits);
+   limits_ = MakeGarbageCollected<GPUSupportedLimits>(limits);
+ 
+   info_ = CreateAdapterInfoForAdapter();
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_device.cc b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+index 457ff47..64d6280 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_device.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_device.cc
+@@ -191,6 +191,9 @@ void GPUDevice::Initialize(wgpu::Device handle,
+ 
+   GPUSupportedLimits::ComboLimits limits;
+   GetHandle().GetLimits(limits.GetLinked());
++  // Life Changer: same preset clamp as GPUAdapter, otherwise
++  // device.limits re-leaks the host values adapter.limits hid.
++  GPUSupportedLimits::ClampLimitsForPersona(&limits);
+   limits_ = MakeGarbageCollected<GPUSupportedLimits>(limits);
+ 
+   adapter_info_ = adapter_->CreateAdapterInfoForAdapter();
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index 1804a0c..4ee2a83 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -5,7 +5,9 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h"
+ 
+ #include <algorithm>
++#include <cstdint>
+ 
++#include "base/lc_persona.h"
+ #include "base/numerics/checked_math.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_undefined_unsignedlonglongenforcerange.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_extent_3d_dict.h"
+@@ -74,6 +76,52 @@ GPUSupportedLimits::GPUSupportedLimits(const ComboLimits& limits) {
+   limits.UnlinkedCopyTo(&limits_);
+ }
+ 
++// static
++void GPUSupportedLimits::ClampLimitsForPersona(ComboLimits* limits) {
++  base::lc::WebglCaps lc_caps;
++  if (!limits || !base::lc::GetWebglCaps(&lc_caps)) {
++    return;
++  }
++  auto lc_clamp = [](uint32_t host, uint32_t preset) {
++    return host != 0 && host < preset ? host : preset;
++  };
++  auto lc_clamp64 = [](uint64_t host, uint64_t preset) {
++    return host != 0 && host < preset ? host : preset;
++  };
++  limits->maxTextureDimension1D = lc_clamp(
++      limits->maxTextureDimension1D,
++      static_cast<uint32_t>(lc_caps.max_texture_size));
++  limits->maxTextureDimension2D = lc_clamp(
++      limits->maxTextureDimension2D,
++      static_cast<uint32_t>(lc_caps.max_texture_size));
++  limits->maxTextureDimension3D =
++      lc_clamp(limits->maxTextureDimension3D, 2048u);
++  limits->maxTextureArrayLayers = lc_clamp(
++      limits->maxTextureArrayLayers,
++      static_cast<uint32_t>(lc_caps.max_array_texture_layers));
++  limits->maxColorAttachments = lc_clamp(
++      limits->maxColorAttachments,
++      static_cast<uint32_t>(lc_caps.max_color_attachments));
++  limits->maxComputeWorkgroupStorageSize = lc_clamp(
++      limits->maxComputeWorkgroupStorageSize,
++      static_cast<uint32_t>(lc_caps.max_compute_workgroup_storage_size));
++  limits->maxBufferSize = lc_clamp64(limits->maxBufferSize, 268435456ull);
++  limits->maxStorageBufferBindingSize =
++      lc_clamp64(limits->maxStorageBufferBindingSize, 134217728ull);
++  limits->maxUniformBufferBindingSize =
++      lc_clamp64(limits->maxUniformBufferBindingSize, 65536ull);
++  if (limits->minUniformBufferOffsetAlignment < 256 ||
++      limits->minUniformBufferOffsetAlignment ==
++          wgpu::kLimitU32Undefined) {
++    limits->minUniformBufferOffsetAlignment = 256;
++  }
++  if (limits->minStorageBufferOffsetAlignment < 256 ||
++      limits->minStorageBufferOffsetAlignment ==
++          wgpu::kLimitU32Undefined) {
++    limits->minStorageBufferOffsetAlignment = 256;
++  }
++}
++
+ // static
+ bool GPUSupportedLimits::Populate(
+     ComboLimits* out,
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h
+index 998c0b0..52aa7d3 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.h
+@@ -41,6 +41,13 @@ class GPUSupportedLimits final : public ScriptWrappable {
+ 
+   explicit GPUSupportedLimits(const ComboLimits& limits);
+ 
++  // Life Changer: clamp reported limits to the preset GPU family,
++  // host-clamped with min (max for alignments) exactly like the
++  // WebGL caps, so adapter.limits/device.limits cannot contradict
++  // the preset GPU string. Reporting only: Dawn still validates
++  // against the real adapter. No-op without a valid persona.
++  static void ClampLimitsForPersona(ComboLimits* limits);
++
+   // Returns true if populated, false if not and the ScriptPromiseResolverBase
+   // has been rejected.
+   static bool Populate(
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index 6654eb6..7a14e4b 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -302,19 +302,49 @@ sk_sp<SkTypeface> FontCache::CreateTypeface(
+   // for web content, so OEM/vendor fonts on the host cannot be
+   // probed to identify the real device. Generic families, Roboto,
+   // the Noto families and the last-resort names always pass.
++  // Family matching is ASCII case-insensitive (CSS and Skia's Android
++  // font manager both are), stock AOSP aliases (Arial/Helvetica ->
++  // Roboto, Times/Georgia -> Noto Serif, Courier -> Cutive Mono, ...)
++  // pass, and prefixes must end at a word boundary so an OEM family
++  // like "RobotoFlexOEM" cannot sneak past on the Roboto prefix.
+   if (base::lc::GetPersona().valid && !name.empty()) {
+-    auto lc_starts_with = [&name](const char* prefix) {
+-      return name.rfind(prefix, 0) == 0;
++    std::string lc_name = name;
++    for (char& c : lc_name) {
++      if (c >= 'A' && c <= 'Z') {
++        c = static_cast<char>(c - 'A' + 'a');
++      }
++    }
++    auto lc_family = [&lc_name](const char* prefix) {
++      const size_t len = std::string(prefix).size();
++      return lc_name.size() >= len &&
++             lc_name.compare(0, len, prefix) == 0 &&
++             (lc_name.size() == len || lc_name[len] == ' ' ||
++              lc_name[len] == '-');
+     };
+     bool lc_allowed =
+-        lc_starts_with("Roboto") || lc_starts_with("Noto") ||
+-        lc_starts_with("Droid") || lc_starts_with("Cutive") ||
+-        name == "sans-serif" || name == "serif" || name == "monospace" ||
+-        name == "sans" || name == "Arial" || name == "cursive" ||
+-        name == "fantasy" || name == "system-ui" ||
+-        name == "ui-sans-serif" || name == "ui-serif" ||
+-        name == "ui-monospace" || name == "ui-rounded" ||
+-        name == "emoji" || name == "math" || name == "fangsong";
++        lc_family("roboto") || lc_family("noto") ||
++        lc_family("droid") || lc_family("cutive") ||
++        lc_name == "sans-serif" || lc_name == "serif" ||
++        lc_name == "monospace" || lc_name == "sans" ||
++        lc_name == "arial" || lc_name == "helvetica" ||
++        lc_name == "helvetica neue" || lc_name == "tahoma" ||
++        lc_name == "verdana" || lc_name == "times" ||
++        lc_name == "times new roman" || lc_name == "georgia" ||
++        lc_name == "palatino" || lc_name == "baskerville" ||
++        lc_name == "courier" || lc_name == "courier new" ||
++        lc_name == "monaco" || lc_name == "cursive" ||
++        lc_name == "fantasy" || lc_name == "casual" ||
++        lc_name == "system-ui" || lc_name == "ui-sans-serif" ||
++        lc_name == "ui-serif" || lc_name == "ui-monospace" ||
++        lc_name == "ui-rounded" || lc_name == "emoji" ||
++        lc_name == "math" || lc_name == "fangsong" ||
++        lc_name == "sans-serif-condensed" ||
++        lc_name == "sans-serif-light" ||
++        lc_name == "sans-serif-medium" ||
++        lc_name == "sans-serif-thin" ||
++        lc_name == "sans-serif-black" ||
++        lc_name == "sans-serif-monospace" ||
++        lc_name == "serif-monospace";
+     if (!lc_allowed) {
+       return nullptr;
+     }
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index 6950884..4881117 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -71,16 +71,19 @@ SkPixmap LcPerturbedPixmap(const SkPixmap& pixmap,
+   }
+   storage->assign(static_cast<const uint8_t*>(pixmap.addr()),
+                   static_cast<const uint8_t*>(pixmap.addr()) + size);
++  const bool lc_bgra = pixmap.colorType() == kBGRA_8888_SkColorType;
+   for (int y = 0; y < pixmap.height(); ++y) {
+     uint8_t* row = storage->data() + y * pixmap.rowBytes();
+     for (int x = 0; x < pixmap.width(); ++x) {
+       uint8_t* pixel = row + x * 4;
+-      if (pixel[3] == 0) {
++      // Opaque only, same rule as getImageData (see there).
++      if (pixel[3] != 255) {
+         continue;
+       }
+-      uint64_t hash = base::lc::NoiseHash(0xca11a5ull, x, y);
+       for (int channel = 0; channel < 3; ++channel) {
+-        int delta = static_cast<int>((hash >> (channel * 8)) & 1) ? 1 : -1;
++        const int semantic = lc_bgra ? 2 - channel : channel;
++        int delta =
++            base::lc::PixelNoiseDelta(0xca11a5ull, x, y, semantic);
+         int value = static_cast<int>(pixel[channel]) + delta;
+         if (value < 0) {
+           value = 0;

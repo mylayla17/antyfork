@@ -1,0 +1,1356 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+index 1cc6c42..c87f840 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+@@ -638,12 +638,21 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+         if (!isFinishing()) recreate();
+     }
+ 
+-    /** Required to make preference fragments use InMemorySharedPreferences in tests. */
++    /**
++     * Required to make preference fragments use InMemorySharedPreferences in tests. Life
++     * Changer: also routes activity-context prefs through the Application override, i.e. the
++     * per-profile renamed file. Keep both delegates.
++     */
+     @Override
+     public SharedPreferences getSharedPreferences(String name, int mode) {
+         return ContextUtils.getApplicationContext().getSharedPreferences(name, mode);
+     }
+ 
++    @Override
++    public boolean deleteSharedPreferences(String name) {
++        return ContextUtils.getApplicationContext().deleteSharedPreferences(name);
++    }
++
+     /**
+      * Set the back button in the automotive toolbar to perform an Android system level back.
+      *
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+index a37a0cd..de6cf36 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+@@ -134,12 +134,14 @@ public class SplitCompatApplication extends Application {
+      * Life Changer: per-profile SharedPreferences by renaming at the
+      * Application level. The base context stays a stock ContextImpl,
+      * so framework receiver/provider/service instantiation is
+-     * untouched. Only browser-process prefs are renamed; child
+-     * processes keep stock names.
++     * untouched. Browser + non-isolated child processes (same uid,
++     * can read the frozen process profile) share the per-profile
++     * namespace; isolated/sandboxed processes cannot read app files
++     * and keep stock names, and must not hold profile state.
+      */
+     @Override
+     public SharedPreferences getSharedPreferences(String name, int mode) {
+-        if (isBrowserProcess()) {
++        if (isBrowserProcess() || !ContextUtils.isIsolatedProcess()) {
+             String renamed = LcProfiles.prefsName(this, name);
+             return super.getSharedPreferences(
+                     renamed != null ? renamed : name, mode);
+@@ -149,7 +151,7 @@ public class SplitCompatApplication extends Application {
+ 
+     @Override
+     public boolean deleteSharedPreferences(String name) {
+-        if (isBrowserProcess()) {
++        if (isBrowserProcess() || !ContextUtils.isIsolatedProcess()) {
+             String renamed = LcProfiles.prefsName(this, name);
+             return super.deleteSharedPreferences(
+                     renamed != null ? renamed : name);
+@@ -161,6 +163,15 @@ public class SplitCompatApplication extends Application {
+     // Quirk: context.getApplicationContext() returns null during this method.
+     @Override
+     protected void attachBaseContext(Context context) {
++        // Life Changer: freeze the process profile BEFORE the locale
++        // override below reads SharedPreferences from the raw base
++        // context, and before any prefs access. Only getFilesDir()
++        // is used on the raw context; the base context itself is
++        // still never wrapped (ContextImpl cast crash). Isolated
++        // processes skip: no app file access.
++        if (!ContextUtils.isIsolatedProcess()) {
++            LcProfiles.freezeProcessProfile(context);
++        }
+         boolean isIsolatedProcess = ContextUtils.isIsolatedProcess();
+         boolean isBrowserProcess = isBrowserProcess();
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+index 3f49fef..8de4fb5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+@@ -5,10 +5,7 @@
+ package org.chromium.chrome.browser.lifechanger;
+ 
+ import android.app.Activity;
+-import android.app.AlarmManager;
+ import android.app.Application;
+-import android.app.PendingIntent;
+-import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.net.Uri;
+@@ -168,38 +165,26 @@ public final class LcAutomation {
+             if (proxyError != null) {
+                 return "error: proxy tidak siap: " + proxyError;
+             }
+-            String activeId = LcProfiles.activeId(context);
+-            if (profile.id.equals(activeId)
++            if (profile.id.equals(
++                    LcProfiles.processProfileId(context))
+                     && !LcProfiles.isRestartNeeded(context, profile.id)) {
+                 context.startActivity(browserIntent(context, url));
+                 return "opened";
+             }
+             // Same profile but settings changed since this process
+-            // started (or a different profile): stop the old
+-            // forwarder/credentials before switching, then restart
+-            // so the new config is what applyStartup installs.
+-            LcProxyForwarder.stop();
+-            if (!LcProfiles.setActiveId(context, profile.id)) {
+-                return "error: gagal menyimpan profil aktif";
+-            }
+-            LcProfiles.markRestartNeeded(context, profile.id);
+-            Intent restart = Intent.makeRestartActivityTask(
+-                    new ComponentName(context.getPackageName(),
+-                            "com.google.android.apps.chrome.Main"));
+-            if (url != null && !url.isEmpty()) {
+-                restart.setData(Uri.parse(url));
+-            }
+-            PendingIntent pending = PendingIntent.getActivity(context, 0,
+-                    restart, PendingIntent.FLAG_UPDATE_CURRENT
+-                            | PendingIntent.FLAG_IMMUTABLE);
+-            AlarmManager alarm = (AlarmManager) context
+-                    .getSystemService(Context.ALARM_SERVICE);
+-            if (alarm != null) {
+-                alarm.set(AlarmManager.RTC,
+-                        System.currentTimeMillis() + 1000, pending);
++            // started (or a different profile): one restart
++            // transaction (generation + expiry + rollback in
++            // LcProfiles). On failure nothing was switched and the
++            // old forwarder keeps serving; do not kill.
++            if (!LcProfiles.requestProfileRestart(
++                    context, profile, url)) {
++                return "error: restart tidak bisa dijadwalkan";
+             }
++            // Stop the old forwarder/credentials before the kill,
++            // well under the 700 ms alarm delay.
++            LcProxyForwarder.stop();
+             sHandler.postDelayed(
+-                    () -> Process.killProcess(Process.myPid()), 800);
++                    () -> Process.killProcess(Process.myPid()), 300);
+             return "restarting";
+         } catch (Throwable t) {
+             LcProfiles.logCrash(context, "api launch profile", t);
+@@ -230,6 +215,7 @@ public final class LcAutomation {
+             // activities (ChromeTabbedActivity & friends) do.
+             if (!hasMethod(activity, "getActivityTab")) return;
+             sBrowserActivity = new WeakReference<>(activity);
++            LcProfiles.markBrowserResumed();
+             // Claim atomically before consuming the pending file: a
+             // second resume (or a scenario already running) must not
+             // consume or double-start it.
+@@ -254,7 +240,7 @@ public final class LcAutomation {
+                 String profileId = pending.optString("profileId", "");
+                 if (!profileId.isEmpty()
+                         && !profileId.equals(
+-                                LcProfiles.activeId(context))) {
++                                LcProfiles.processProfileId(context))) {
+                     log(context,
+                             "pending scenario untuk profil lain, dibuang");
+                     return;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index 584c889..04653ca 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -5,11 +5,10 @@
+ package org.chromium.chrome.browser.lifechanger;
+ 
+ import android.app.Activity;
+-import android.app.AlarmManager;
+ import android.app.AlertDialog;
+-import android.app.PendingIntent;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.SharedPreferences;
+ import android.graphics.Color;
+ import android.graphics.Typeface;
+ import android.graphics.drawable.GradientDrawable;
+@@ -233,10 +232,42 @@ public class LcProfileManagerActivity extends Activity {
+ 
+     // ---------- lifecycle / shell ----------
+ 
++    // Activity contexts do not hit the Application override, so
++    // delegate prefs to the application context: manager prefs land
++    // in the same per-profile renamed file as the browser's.
++    @Override
++    public SharedPreferences getSharedPreferences(
++            String name, int mode) {
++        return getApplicationContext()
++                .getSharedPreferences(name, mode);
++    }
++
++    @Override
++    public boolean deleteSharedPreferences(String name) {
++        return getApplicationContext().deleteSharedPreferences(name);
++    }
++
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
+         LcProfiles.installCrashLogger(this);
++        if (LcProfiles.ACTION_RESTART.equals(
++                getIntent().getAction())) {
++            // Restart trampoline: only a live generation whose
++            // target is this process's frozen profile, before the
++            // browser has resumed, may open the browser. Anything
++            // else (stale/superseded/expired alarm) finishes
++            // silently without touching the task.
++            String url = LcProfiles.consumeRestart(this,
++                    getIntent().getStringExtra(
++                            LcProfiles.EXTRA_RESTART_GEN));
++            if (url != null) {
++                startActivity(browserIntent(
++                        url.isEmpty() ? null : url));
++            }
++            finish();
++            return;
++        }
+         LinearLayout root = new LinearLayout(this);
+         root.setOrientation(LinearLayout.VERTICAL);
+         root.setBackgroundColor(BG);
+@@ -654,7 +685,7 @@ public class LcProfileManagerActivity extends Activity {
+                     + "Coba lagi; bila tetap gagal, restart HP.");
+             return false;
+         }
+-        if (p.id.equals(LcProfiles.activeId(this))) {
++        if (p.id.equals(LcProfiles.processProfileId(this))) {
+             sRestartNeeded = true;
+             LcProfiles.markRestartNeeded(this, p.id);
+             if (previous != null && proxySettingsChanged(previous, p)) {
+@@ -1164,7 +1195,7 @@ public class LcProfileManagerActivity extends Activity {
+ 
+             mContent.addView(section("Data profil"));
+             Button wipe = ghostButton("Hapus Data Profil Ini", v -> {
+-                    if (p.id.equals(LcProfiles.activeId(this))) {
++                    if (p.id.equals(LcProfiles.processProfileId(this))) {
+                         toast("Profil aktif tidak bisa dihapus datanya "
+                                 + "saat dipakai. Launch profil lain dulu.");
+                         return;
+@@ -1721,7 +1752,7 @@ public class LcProfileManagerActivity extends Activity {
+     // ---------- aksi profil ----------
+ 
+     private void duplicate(LcProfiles.Profile p) {
+-        if (p.id.equals(LcProfiles.activeId(this))) {
++        if (p.id.equals(LcProfiles.processProfileId(this))) {
+             toast("Profil aktif tidak bisa diduplikat saat dipakai. "
+                     + "Launch profil lain dulu.");
+             return;
+@@ -1932,39 +1963,28 @@ public class LcProfileManagerActivity extends Activity {
+             return;
+         }
+         try {
+-            String activeId = LcProfiles.activeId(this);
+             boolean restartNeeded = sRestartNeeded
+                     || LcProfiles.isRestartNeeded(this, p.id);
+-            if (p.id.equals(activeId) && !restartNeeded) {
++            if (p.id.equals(LcProfiles.processProfileId(this))
++                    && !restartNeeded) {
+                 startActivity(browserIntent(url));
+                 return;
+             }
++            // One restart transaction (generation + expiry +
++            // rollback in LcProfiles). On failure nothing was
++            // switched: keep the old forwarder/API serving and do
++            // not kill.
++            if (!LcProfiles.requestProfileRestart(this, p, url)) {
++                toast("Gagal menjadwalkan restart profil; "
++                        + "launch dibatalkan.");
++                return;
++            }
+             sRestartNeeded = false;
+             // Stop the old profile's forwarder (and its live
+-            // connections/credentials) BEFORE switching, not just
++            // connections/credentials) BEFORE the kill, not just
+             // by relying on the process kill below.
+             LcProxyForwarder.stop();
+             LcLocalApi.stop();
+-            if (!LcProfiles.setActiveId(this, p.id)) {
+-                toast("Gagal menyimpan profil aktif; launch dibatalkan.");
+-                return;
+-            }
+-            LcProfiles.markRestartNeeded(this, p.id);
+-            Intent restart = Intent.makeRestartActivityTask(
+-                    new android.content.ComponentName(getPackageName(),
+-                            "com.google.android.apps.chrome.Main"));
+-            if (url != null && !url.isEmpty()) {
+-                restart.setData(Uri.parse(url));
+-            }
+-            PendingIntent pending = PendingIntent.getActivity(this, 0,
+-                    restart, PendingIntent.FLAG_UPDATE_CURRENT
+-                            | PendingIntent.FLAG_IMMUTABLE);
+-            AlarmManager alarm =
+-                    (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+-            if (alarm != null) {
+-                alarm.set(AlarmManager.RTC,
+-                        System.currentTimeMillis() + 400, pending);
+-            }
+             toast("Beralih ke profil " + p.name + "…");
+             finish();
+             Process.killProcess(Process.myPid());
+@@ -2061,8 +2081,20 @@ public class LcProfileManagerActivity extends Activity {
+                         String text = readUri(uri);
+                         JSONArray cookies = mCookieNetscape
+                                 ? parseNetscape(text) : new JSONArray(text);
+-                        LcProfiles.writeFile(cookieFile(mCookieProfile),
+-                                cookies.toString());
++                        if (!LcProfiles.importCookies(this,
++                                mCookieProfile, cookies)) {
++                            message = "Gagal menyimpan cookie import.";
++                            break;
++                        }
++                        if (mCookieProfile.id.equals(LcProfiles
++                                .processProfileId(this))) {
++                            // Already-running profile: the next
++                            // Launch must restart so prepare +
++                            // native injection actually run.
++                            sRestartNeeded = true;
++                            LcProfiles.markRestartNeeded(
++                                    this, mCookieProfile.id);
++                        }
+                         message = cookies.length() + " cookie diimport ke "
+                                 + "profil " + mCookieProfile.name
+                                 + ". Launch profil untuk injeksi ke "
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index 72f1c52..7d81115 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -5,7 +5,11 @@
+ package org.chromium.chrome.browser.lifechanger;
+ 
+ import android.app.ActivityManager;
++import android.app.AlarmManager;
++import android.app.PendingIntent;
+ import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
+ import android.os.Build;
+ import android.os.Handler;
+ import android.os.Looper;
+@@ -240,8 +244,16 @@ public final class LcProfiles {
+     }
+ 
+     private static File sDir;
++    /** Target profile id from active.txt. May differ from the process
++     *  profile between setActiveId() and the restart kill; nothing
++     *  that touches profile data/prefs/persona may use this. */
+     private static String sActiveId;
++    /** Profile this process was started for. Frozen once, before the
++     *  locale override is read; never changes for the life of the
++     *  process (one profile per process). */
++    private static String sProcessProfileId;
+     private static Profile sActiveProfile;
++    private static boolean sBrowserResumed;
+     private static List<Preset> sPresets;
+     private static boolean sCrashHandlerInstalled;
+ 
+@@ -309,6 +321,25 @@ public final class LcProfiles {
+         }
+     }
+ 
++    /** writeFile (atomic tmp+rename, file fsync) plus a best-effort
++     *  fsync of the parent directory, so the rename itself survives
++     *  a kill/power loss. For the small state files whose loss or
++     *  reordering breaks a transaction: active.txt,
++     *  pending_restart.json, cookies.meta.json, cookie pending/state. */
++    public static boolean writeFileSync(File f, String text) {
++        if (!writeFile(f, text)) return false;
++        try {
++            File parent = f.getParentFile();
++            if (parent != null) {
++                try (FileInputStream din = new FileInputStream(parent)) {
++                    din.getFD().sync();
++                }
++            }
++        } catch (Exception ignored) {
++        }
++        return true;
++    }
++
+     /** Append to files/lifechanger/crash.log, readable by the user. */
+     public static void logCrash(Context context, String where, Throwable t) {
+         try {
+@@ -417,12 +448,16 @@ public final class LcProfiles {
+         return id;
+     }
+ 
+-    /** False when active.txt could not be written: a profile
+-     *  switch must then abort instead of restarting into the old
+-     *  profile while believing it switched. */
++    /** Sets the *target* profile for the next process. Deliberately
++     *  does not touch sProcessProfileId: prefs, data dir and persona
++     *  of the still-running process stay bound to the profile it
++     *  started with until the restart kill. False when active.txt
++     *  could not be written: a profile switch must then abort
++     *  instead of restarting into the old profile while believing
++     *  it switched. */
+     public static boolean setActiveId(Context context, String id) {
+         if (!isValidId(id)) return false;
+-        if (!writeFile(new File(dir(context), "active.txt"), id)) {
++        if (!writeFileSync(new File(dir(context), "active.txt"), id)) {
+             return false;
+         }
+         sActiveId = id;
+@@ -430,9 +465,60 @@ public final class LcProfiles {
+         return true;
+     }
+ 
++    /** Freeze the process profile from active.txt. Must be called
++     *  from SplitCompatApplication.attachBaseContext BEFORE
++     *  GlobalAppLocaleController.init(context) reads the locale
++     *  preference, and before any getSharedPreferences call.
++     *  |context| may be the raw framework base context; only
++     *  getFilesDir() is used on it, the base context is never
++     *  wrapped. Returns null (uncached, retried later) when the
++     *  registry is unreadable, so a corrupt profiles.json is never
++     *  overwritten from a child process just to pick a profile. */
++    public static synchronized String freezeProcessProfile(
++            Context context) {
++        if (sProcessProfileId != null) return sProcessProfileId;
++        try {
++            File lcDir = new File(context.getFilesDir(), "lifechanger");
++            String active = readFile(new File(lcDir, "active.txt")).trim();
++            String registry = readFile(new File(lcDir, "profiles.json"));
++            if (registry.isEmpty()) {
++                // First install: load() creates Profil 1 and writes
++                // active.txt; that profile is this process's.
++                sProcessProfileId = load(context).get(0).id;
++                return sProcessProfileId;
++            }
++            List<String> ids = new ArrayList<>();
++            JSONArray arr = new JSONArray(registry);
++            for (int i = 0; i < arr.length(); i++) {
++                String id = arr.getJSONObject(i).optString("id", "");
++                if (isValidId(id)) ids.add(id);
++            }
++            if (ids.contains(active)) {
++                sProcessProfileId = active;
++            } else if (!ids.isEmpty()) {
++                // active.txt names a deleted/unknown profile: the
++                // process runs as the first registered profile,
++                // matching activeProfile()'s fallback.
++                sProcessProfileId = ids.get(0);
++            }
++        } catch (Throwable ignored) {
++            sProcessProfileId = null;
++        }
++        return sProcessProfileId;
++    }
++
++    public static String processProfileId(Context context) {
++        return freezeProcessProfile(context);
++    }
++
++    public static void markBrowserResumed() {
++        sBrowserResumed = true;
++    }
++
++    /** The process profile (not the pending target). */
+     public static synchronized Profile activeProfile(Context context) {
+         if (sActiveProfile != null) return sActiveProfile;
+-        String id = activeId(context);
++        String id = processProfileId(context);
+         List<Profile> list = load(context);
+         for (Profile p : list) {
+             if (p.id.equals(id)) {
+@@ -441,6 +527,7 @@ public final class LcProfiles {
+             }
+         }
+         sActiveProfile = list.get(0);
++        sProcessProfileId = sActiveProfile.id;
+         setActiveId(context, sActiveProfile.id);
+         return sActiveProfile;
+     }
+@@ -660,12 +747,18 @@ public final class LcProfiles {
+ 
+     // ---- Startup ----
+ 
+-    /** SharedPreferences name for the active profile. Called from the
+-     *  Application subclass override only; the base context itself is
+-     *  never wrapped (see class doc). */
++    /** SharedPreferences name for the process profile. Called from
++     *  the Application subclass override only; the base context
++     *  itself is never wrapped (see class doc). Keyed to the frozen
++     *  process profile, never the mutable target, and idempotent so
++     *  a name that already carries the suffix (locale startup read)
++     *  is not suffixed twice. */
+     public static String prefsName(Context context, String name) {
+         try {
+-            return name + "_" + activeId(context);
++            String id = processProfileId(context);
++            if (id == null) return name;
++            String suffix = "_" + id;
++            return name.endsWith(suffix) ? name : name + suffix;
+         } catch (Exception e) {
+             return name;
+         }
+@@ -841,6 +934,164 @@ public final class LcProfiles {
+         new File(dir(context), RESTART_NEEDED_FILE).delete();
+     }
+ 
++
++    // ---- Profile-switch restart transaction ----
++    // pending_restart.json {gen,targetId,url,createdAt,expiresAt}
++    // is the single source of truth. The alarm intent carries only
++    // the generation; the trampoline (manager activity) validates
++    // gen + target == process profile + expiry + "browser not
++    // already resumed in this process". A stale or superseded
++    // alarm is a no-op instead of clearing a live task: the intent
++    // deliberately has no CLEAR_TASK / makeRestartActivityTask.
++    public static final String ACTION_RESTART =
++            "id.lifechanger.action.RESTART";
++    public static final String EXTRA_RESTART_GEN = "lc_restart_gen";
++    private static final long RESTART_TTL_MS = 120_000L;
++    private static final int RESTART_REQUEST_CODE = 0x4c43;
++
++    private static PendingIntent restartPendingIntent(
++            Context context, String gen, boolean create) {
++        Intent intent = new Intent(ACTION_RESTART);
++        intent.setClassName(context.getPackageName(),
++                "org.chromium.chrome.browser.lifechanger"
++                        + ".LcProfileManagerActivity");
++        intent.setData(Uri.parse("lifechanger://restart/" + gen));
++        intent.putExtra(EXTRA_RESTART_GEN, gen);
++        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        int flags = PendingIntent.FLAG_IMMUTABLE
++                | (create ? PendingIntent.FLAG_UPDATE_CURRENT
++                          : PendingIntent.FLAG_NO_CREATE);
++        return PendingIntent.getActivity(
++                context, RESTART_REQUEST_CODE, intent, flags);
++    }
++
++    /** Validate target, persist pending + active (fsync), cancel
++     *  any previous generation's alarm, schedule the new one.
++     *  False = rolled back (previous active/restart-needed
++     *  restored, pending removed); the caller must not kill and
++     *  must not stop the old forwarder. True = caller stops the
++     *  forwarder and kills promptly (manager immediately,
++     *  automation after flushing, well under the 700 ms alarm). */
++    public static boolean requestProfileRestart(Context context,
++            Profile target, String url) {
++        if (target == null || !isValidId(target.id)) return false;
++        boolean exists = false;
++        for (Profile p : load(context)) {
++            if (p.id.equals(target.id)) exists = true;
++        }
++        if (!exists) return false;
++        String previousActive = activeId(context);
++        String previousRestartNeeded = readFile(
++                new File(dir(context), RESTART_NEEDED_FILE)).trim();
++        File pendingFile = new File(dir(context),
++                "pending_restart.json");
++        PendingIntent newPi = null;
++        try {
++            AlarmManager alarm = (AlarmManager) context
++                    .getSystemService(Context.ALARM_SERVICE);
++            if (alarm == null) return false;
++            // Cancel the previous generation first: its alarm must
++            // never fire into the new transaction.
++            try {
++                JSONObject old = new JSONObject(
++                        readFile(pendingFile));
++                String oldGen = old.optString("gen", "");
++                if (!oldGen.isEmpty()) {
++                    PendingIntent oldPi = restartPendingIntent(
++                            context, oldGen, false);
++                    if (oldPi != null) {
++                        alarm.cancel(oldPi);
++                        oldPi.cancel();
++                    }
++                }
++            } catch (Exception ignored) {
++            }
++            String gen = hex(8);
++            long now = System.currentTimeMillis();
++            JSONObject pending = new JSONObject();
++            pending.put("gen", gen);
++            pending.put("targetId", target.id);
++            pending.put("url", url == null ? "" : url);
++            pending.put("createdAt", now);
++            pending.put("expiresAt", now + RESTART_TTL_MS);
++            if (!writeFileSync(pendingFile, pending.toString())) {
++                throw new IllegalStateException(
++                        "pending_restart.json write failed");
++            }
++            if (!setActiveId(context, target.id)) {
++                throw new IllegalStateException(
++                        "active.txt write failed");
++            }
++            markRestartNeeded(context, target.id);
++            newPi = restartPendingIntent(context, gen, true);
++            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
++                    now + 700, newPi);
++            return true;
++        } catch (Throwable t) {
++            logCrash(context, "requestProfileRestart", t);
++            try {
++                AlarmManager alarm = (AlarmManager) context
++                        .getSystemService(Context.ALARM_SERVICE);
++                if (alarm != null && newPi != null) {
++                    alarm.cancel(newPi);
++                    newPi.cancel();
++                }
++            } catch (Exception ignored) {
++            }
++            setActiveId(context, previousActive);
++            if (previousRestartNeeded.isEmpty()) {
++                clearRestartNeeded(context);
++            } else {
++                markRestartNeeded(context, previousRestartNeeded);
++            }
++            //noinspection ResultOfMethodCallIgnored
++            pendingFile.delete();
++            return false;
++        }
++    }
++
++    /** Returns the URL to open ("" for none) if this generation
++     *  may launch the browser, or null for a stale, superseded,
++     *  expired or already-resumed alarm. The pending file is
++     *  consumed on any generation match, so a generation can
++     *  launch at most once; a mismatch leaves the newer pending
++     *  transaction untouched. */
++    public static String consumeRestart(Context context,
++            String gen) {
++        File pendingFile = new File(dir(context),
++                "pending_restart.json");
++        try {
++            JSONObject pending = new JSONObject(
++                    readFile(pendingFile));
++            if (gen == null || gen.isEmpty()
++                    || !gen.equals(pending.optString("gen", ""))) {
++                return null;
++            }
++            //noinspection ResultOfMethodCallIgnored
++            pendingFile.delete();
++            String targetId = pending.optString("targetId", "");
++            long createdAt = pending.optLong("createdAt", 0);
++            long expiresAt = pending.optLong("expiresAt", 0);
++            long now = System.currentTimeMillis();
++            if (!isValidId(targetId)
++                    || createdAt <= 0 || expiresAt <= createdAt
++                    || expiresAt - createdAt > RESTART_TTL_MS + 5_000L
++                    || now > expiresAt || now < createdAt - 5_000L) {
++                return null;
++            }
++            if (!targetId.equals(processProfileId(context))) {
++                return null;
++            }
++            if (sBrowserResumed) {
++                return null;
++            }
++            String url = pending.optString("url", "");
++            return url.length() > 8192 ? "" : url;
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
+     private static String bracketHost(String host) {
+         if (host.contains(":") && !host.startsWith("[")) {
+             return "[" + host + "]";
+@@ -919,16 +1170,97 @@ public final class LcProfiles {
+ 
+     // ---- Cookie injection / export bridge to native ----
+ 
+-    /** Hands imported cookies to the native profile code. The stored
+-     *  per-profile cookies.json (JSON import, or Netscape import already
+-     *  converted to JSON by the manager) is wrapped with its SHA-256
+-     *  and copied to lc_cookies_pending.json in the profile data dir,
+-     *  unless native already reported this exact hash injected in
+-     *  lc_cookies_done.txt. Native (ProfileImpl::DoFinalInit) sets each
+-     *  cookie through the profile's CookieManager mojo service, then
+-     *  writes the done marker and deletes the pending file. Re-injection
+-     *  of the same file is idempotent (same name/domain/path overwrites
+-     *  itself), and a new import changes the hash so it injects again. */
++    /** Manager-side import: cookies.json + cookies.meta.json
++     *  {gen,hash,importedAt,count} as one fsync transaction. A fresh
++     *  generation per import, so re-importing the same file
++     *  re-injects instead of matching the old done marker. False
++     *  when either write failed; the caller must tell the user. */
++    public static boolean importCookies(Context context,
++            Profile profile, JSONArray cookies) {
++        try {
++            File dir = profileFilesDir(context, profile.id);
++            String text = cookies.toString();
++            JSONObject meta = new JSONObject();
++            meta.put("gen", hex(8));
++            meta.put("hash", sha256Hex(text));
++            meta.put("importedAt", System.currentTimeMillis());
++            meta.put("count", cookies.length());
++            return writeFileSync(new File(dir, "cookies.json"), text)
++                    && writeFileSync(
++                            new File(dir, "cookies.meta.json"),
++                            meta.toString());
++        } catch (Exception e) {
++            logCrash(context, "importCookies", e);
++            return false;
++        }
++    }
++
++    /** Import metadata for the stored cookies.json. Falls back to a
++     *  legacy generation derived from the content hash when no (or a
++     *  stale) meta file exists, so pre-generation imports keep
++     *  matching their lc_cookies_done.txt marker exactly once. */
++    private static JSONObject cookieMeta(Context context,
++            Profile profile, String storedText) {
++        try {
++            JSONObject meta = new JSONObject(readFile(new File(
++                    profileFilesDir(context, profile.id),
++                    "cookies.meta.json")));
++            if (!meta.optString("gen", "").isEmpty()
++                    && sha256Hex(storedText).equals(
++                            meta.optString("hash", ""))) {
++                return meta;
++            }
++        } catch (Exception ignored) {
++        }
++        JSONObject meta = new JSONObject();
++        try {
++            meta.put("gen", "legacy-" + sha256Hex(storedText));
++            meta.put("hash", sha256Hex(storedText));
++        } catch (Exception ignored) {
++        }
++        return meta;
++    }
++
++    private static JSONObject parseObject(String text) {
++        try {
++            return text == null || text.isEmpty() ? null
++                    : new JSONObject(text);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    static void writeCookieState(File stateFile, String gen,
++            String phase, int set, int failed, int attempts) {
++        try {
++            JSONObject state = new JSONObject();
++            state.put("gen", gen);
++            state.put("phase", phase);
++            state.put("set", set);
++            state.put("failed", failed);
++            state.put("attempts", attempts);
++            state.put("updatedAt", System.currentTimeMillis());
++            writeFileSync(stateFile, state.toString());
++        } catch (Exception ignored) {
++        }
++    }
++
++    /** Hands imported cookies to the native profile code, as a
++     *  generation/attempts state machine (lc_cookies_state.json
++     *  {gen,phase,set,failed,attempts} in the profile data dir).
++     *  The stored cookies.json is wrapped {gen,sha256,attempts,
++     *  cookies} into lc_cookies_pending.json unless this generation
++     *  is already done. Native sets each cookie through the
++     *  profile's CookieManager and writes phase=done (atomically)
++     *  only after every SetCanonicalCookie callback reports
++     *  IsInclude, deleting pending after the state write; partial
++     *  failure writes phase=failed with attempts+1 and keeps
++     *  pending for the next launch. Here: an empty import clears
++     *  pending + stale export dump and is done; a corrupt import
++     *  clears pending as failed-invalid (no stale re-injection, no
++     *  resurrected dump); attempts >= 3 quarantines the generation
++     *  instead of retrying forever. Re-injection is idempotent
++     *  (same name/domain/path overwrites itself). */
+     private static void prepareCookieInjection(Context context,
+             Profile profile) {
+         File stored = new File(profileFilesDir(context, profile.id),
+@@ -936,34 +1268,72 @@ public final class LcProfiles {
+         String text = readFile(stored);
+         File dataDir = profileDataDir(context, profile.id);
+         File pending = new File(dataDir, "lc_cookies_pending.json");
++        File stateFile = new File(dataDir, "lc_cookies_state.json");
+         if (text.isEmpty()) {
+             //noinspection ResultOfMethodCallIgnored
+             pending.delete();
+             return;
+         }
+-        String hash = sha256Hex(text);
+-        String done = readFile(new File(dataDir, "lc_cookies_done.txt"))
+-                .trim();
+-        if (hash.equals(done)) {
++        JSONObject meta = cookieMeta(context, profile, text);
++        String gen = meta.optString("gen", "");
++        JSONObject state = parseObject(readFile(stateFile));
++        boolean sameGen = state != null
++                && gen.equals(state.optString("gen", ""));
++        if (sameGen && "done".equals(state.optString("phase", ""))) {
+             //noinspection ResultOfMethodCallIgnored
+             pending.delete();
+             return;
+         }
++        if (gen.startsWith("legacy-")
++                && sha256Hex(text).equals(readFile(
++                        new File(dataDir, "lc_cookies_done.txt"))
++                        .trim())) {
++            // Pre-generation import already injected: migrate the
++            // marker into the state file, do not re-inject.
++            writeCookieState(stateFile, gen, "done", 0, 0, 0);
++            //noinspection ResultOfMethodCallIgnored
++            pending.delete();
++            return;
++        }
++        int attempts = sameGen ? state.optInt("attempts", 0) : 0;
+         JSONArray cookies;
+         try {
+             cookies = new JSONArray(text);
+         } catch (Exception e) {
++            //noinspection ResultOfMethodCallIgnored
++            pending.delete();
++            writeCookieState(stateFile, gen, "failed-invalid", 0, 0,
++                    attempts);
++            return;
++        }
++        if (cookies.length() == 0) {
++            //noinspection ResultOfMethodCallIgnored
++            pending.delete();
++            //noinspection ResultOfMethodCallIgnored
++            new File(dataDir, "lc_cookies_export.json").delete();
++            writeCookieState(stateFile, gen, "done", 0, 0, attempts);
++            return;
++        }
++        if (attempts >= 3) {
++            //noinspection ResultOfMethodCallIgnored
++            pending.delete();
++            writeCookieState(stateFile, gen, "failed-quarantined",
++                    0, cookies.length(), attempts);
+             return;
+         }
+-        if (cookies.length() == 0) return;
+         try {
+             JSONObject wrapper = new JSONObject();
+-            wrapper.put("sha256", hash);
++            wrapper.put("gen", gen);
++            wrapper.put("sha256", sha256Hex(text));
++            wrapper.put("attempts", attempts);
+             wrapper.put("cookies", cookies);
+             //noinspection ResultOfMethodCallIgnored
+             dataDir.mkdirs();
+-            writeFile(pending, wrapper.toString());
+-            restrictFile(pending);
++            if (writeFileSync(pending, wrapper.toString())) {
++                restrictFile(pending);
++                writeCookieState(stateFile, gen, "pending", 0, 0,
++                        attempts);
++            }
+         } catch (Exception ignored) {
+         }
+     }
+@@ -978,8 +1348,18 @@ public final class LcProfiles {
+                 "cookies.json");
+         String text = readFile(stored);
+         File dataDir = profileDataDir(context, profile.id);
+-        boolean importPending = !text.isEmpty() && !sha256Hex(text).equals(
+-                readFile(new File(dataDir, "lc_cookies_done.txt")).trim());
++        JSONObject meta = cookieMeta(context, profile, text);
++        String gen = meta.optString("gen", "");
++        JSONObject state = parseObject(readFile(
++                new File(dataDir, "lc_cookies_state.json")));
++        boolean done = state != null
++                && gen.equals(state.optString("gen", ""))
++                && "done".equals(state.optString("phase", ""));
++        if (!done && gen.startsWith("legacy-")) {
++            done = sha256Hex(text).equals(readFile(
++                    new File(dataDir, "lc_cookies_done.txt")).trim());
++        }
++        boolean importPending = !text.isEmpty() && !done;
+         if (!importPending) {
+             JSONArray dump = parseArray(readFile(
+                     new File(dataDir, "lc_cookies_export.json")));
+@@ -1172,6 +1552,18 @@ public final class LcProfiles {
+                 profileDataDir(context, toId));
+         copyRecursive(new File(dir(context), "profiles/" + fromId),
+                 new File(dir(context), "profiles/" + toId));
++        // The copy must inject its cookies into its own store: drop
++        // the source's done/state/pending/export so the generation
++        // is not mistaken for already-injected here.
++        File dst = profileDataDir(context, toId);
++        //noinspection ResultOfMethodCallIgnored
++        new File(dst, "lc_cookies_state.json").delete();
++        //noinspection ResultOfMethodCallIgnored
++        new File(dst, "lc_cookies_done.txt").delete();
++        //noinspection ResultOfMethodCallIgnored
++        new File(dst, "lc_cookies_pending.json").delete();
++        //noinspection ResultOfMethodCallIgnored
++        new File(dst, "lc_cookies_export.json").delete();
+     }
+ 
+     private static void deleteRecursive(File f) {
+diff --git a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/language/AppLocaleUtils.java b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/language/AppLocaleUtils.java
+index b39cd45..2c7e7f1 100644
+--- a/chrome/browser/language/android/java/src/org/chromium/chrome/browser/language/AppLocaleUtils.java
++++ b/chrome/browser/language/android/java/src/org/chromium/chrome/browser/language/AppLocaleUtils.java
+@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.language;
+ 
+ import android.app.LocaleManager;
+ import android.content.Context;
++import android.content.SharedPreferences;
+ import android.os.Build;
+ import android.os.LocaleList;
+ import android.preference.PreferenceManager;
+@@ -26,9 +27,14 @@ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+ import org.chromium.chrome.browser.settings.SettingsInTab;
+ import org.chromium.ui.base.ResourceBundle;
+ 
++import java.io.File;
++import java.io.FileInputStream;
++import java.nio.charset.StandardCharsets;
+ import java.util.Arrays;
+ import java.util.Comparator;
+ import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
+ 
+ /**
+  * Provides utility functions to assist with overriding the application language. This class manages
+@@ -91,12 +97,72 @@ public class AppLocaleUtils {
+      */
+     @SuppressWarnings("DefaultSharedPreferencesCheck")
+     static @Nullable String getAppLanguagePrefStartUp(Context base) {
++        // Life Changer: |base| is the raw framework context, so
++        // getDefaultSharedPreferences(base) would read the shared
++        // unrenamed file, while setAppLanguagePref writes through
++        // ChromeSharedPreferences -> application context -> the
++        // per-profile renamed file. Read the renamed file here so
++        // the language set for this profile is the one read at
++        // startup. The suffix logic is duplicated instead of
++        // depending on the lifechanger package from this target
++        // (that would be a dependency cycle).
++        String suffix = lcProfileSuffix(base);
++        if (suffix != null) {
++            String name = PreferenceManager.getDefaultSharedPreferencesName(base);
++            SharedPreferences renamed =
++                    base.getSharedPreferences(name + suffix, Context.MODE_PRIVATE);
++            if (renamed.contains(ChromePreferenceKeys.APPLICATION_OVERRIDE_LANGUAGE)) {
++                return renamed.getString(
++                        ChromePreferenceKeys.APPLICATION_OVERRIDE_LANGUAGE,
++                        APP_LOCALE_USE_SYSTEM_LANGUAGE);
++            }
++            // Legacy migration: a value written to the shared file
++            // before per-profile prefs existed is inherited once;
++            // the next setAppLanguagePref writes the renamed file.
++        }
+         return PreferenceManager.getDefaultSharedPreferences(base)
+                 .getString(
+                         ChromePreferenceKeys.APPLICATION_OVERRIDE_LANGUAGE,
+                         APP_LOCALE_USE_SYSTEM_LANGUAGE);
+     }
+ 
++    // "_p<8 hex>" for the frozen Life Changer process profile, or
++    // null. Mirrors LcProfiles.freezeProcessProfile: active.txt
++    // when it names a registered profile, else the first registered
++    // profile. Only getFilesDir() is used on the raw base context.
++    private static @Nullable String lcProfileSuffix(Context base) {
++        try {
++            File lcDir = new File(base.getFilesDir(), "lifechanger");
++            String active = lcReadSmall(new File(lcDir, "active.txt"), 64).trim();
++            String registry = lcReadSmall(new File(lcDir, "profiles.json"), 1 << 20);
++            if (registry.isEmpty()) return null;
++            if (active.matches("p[0-9a-f]{8}")
++                    && registry.contains("\"" + active + "\"")) {
++                return "_" + active;
++            }
++            Matcher m = Pattern.compile("\"id\"\\s*:\\s*\"(p[0-9a-f]{8})\"")
++                    .matcher(registry);
++            return m.find() ? "_" + m.group(1) : null;
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static String lcReadSmall(File f, int maxBytes) {
++        try (FileInputStream in = new FileInputStream(f)) {
++            byte[] buf = new byte[maxBytes];
++            int total = 0;
++            int n;
++            while (total < buf.length
++                    && (n = in.read(buf, total, buf.length - total)) > 0) {
++                total += n;
++            }
++            return total <= 0 ? "" : new String(buf, 0, total, StandardCharsets.UTF_8);
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
+     /**
+      * Get the value of system App language using {@link LocaleManager}, Android ensures this
+      * language is always supported by Chrome. If no override language is set
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index fdf23f5..02bd88c 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -372,20 +372,26 @@ GetTestingCloudPolicyManagerFactory() {
+ // ---- Life Changer cookie injection / export ----
+ //
+ // Java (LcProfiles.prepareCookieInjection) copies the profile's imported
+-// cookies.json, wrapped with its SHA-256, to lc_cookies_pending.json in
+-// the per-profile data directory (app_lc_<id>) before native startup.
+-// Here, once the profile exists, each cookie is set through the
+-// profile's own network::mojom::CookieManager (the real cookie store;
+-// Android WebView's android.webkit.CookieManager is a different store
+-// and is deliberately not used). The done marker is written and the
+-// pending file deleted ONLY after every SetCanonicalCookie callback
+-// reports CookieInclusionStatus IsInclude; any exclusion (or a dead
+-// pipe / process death before the callbacks) keeps the pending file
+-// and no marker, so the import retries on the next launch instead of
+-// being silently lost. A dump of the store is written to
+-// lc_cookies_export.json for the manager's export. Everything is
+-// guarded: any failure leaves the stock profile untouched. Only Life
+-// Changer profile directories
++// cookies.json, wrapped {gen,sha256,attempts,cookies}, to
++// lc_cookies_pending.json in the per-profile data directory
++// (app_lc_<id>) before native startup. Each import is a fresh
++// generation, so re-importing the same file re-injects. Here, once
++// the profile exists, each cookie is set through the profile's own
++// network::mojom::CookieManager (the real cookie store; Android
++// WebView's android.webkit.CookieManager is a different store and is
++// deliberately not used). lc_cookies_state.json {gen,phase,set,
++// failed,attempts} is written atomically, and the pending file
++// deleted, ONLY after every SetCanonicalCookie callback reports
++// CookieInclusionStatus IsInclude (phase=done). Partial exclusion
++// writes phase=failed with attempts+1 and keeps pending for the
++// next launch (Java quarantines the generation at 3 attempts); a
++// generation with entries but none valid/expired-free is
++// phase=failed-invalid and pending is dropped. A dead pipe /
++// process death before the callbacks writes nothing, so the import
++// retries instead of being silently lost. A dump of the store is
++// written atomically to lc_cookies_export.json for the manager's
++// export. Everything is guarded: any failure leaves the stock
++// profile untouched. Only Life Changer profile directories
+ // (app_lc_*) are considered, so system/guest/desktop profiles no-op.
+ 
+ base::FilePath LcProfileDataDir(const base::FilePath& profile_path) {
+@@ -450,8 +456,37 @@ bool LcValidCookieToken(const std::string& value, bool is_name) {
+   return true;
+ }
+ 
++// Atomic write: tmp file in the same directory + ReplaceFile, so a
++// reader (manager export / state check) never sees truncated JSON
++// and a crash never leaves half a marker. Runs on MayBlock tasks.
+ void LcWriteFileBlocking(base::FilePath path, std::string contents) {
+-  base::WriteFile(path, contents);
++  base::FilePath tmp = path.AddExtensionASCII("tmp");
++  if (!base::WriteFile(tmp, contents)) {
++    return;
++  }
++  base::File::Error error;
++  if (!base::ReplaceFile(tmp, path, &error)) {
++    base::DeleteFile(tmp);
++  }
++}
++
++void LcWriteCookieStateBlocking(const base::FilePath& data_dir,
++                                const std::string& gen,
++                                const char* phase,
++                                int set_count,
++                                int failed_count,
++                                int attempts) {
++  base::DictValue state;
++  state.Set("gen", gen);
++  state.Set("phase", phase);
++  state.Set("set", set_count);
++  state.Set("failed", failed_count);
++  state.Set("attempts", attempts);
++  std::string json;
++  if (base::JSONWriter::Write(base::Value(std::move(state)), &json)) {
++    LcWriteFileBlocking(data_dir.AppendASCII("lc_cookies_state.json"),
++                        json);
++  }
+ }
+ 
+ void LcDumpCookiesForExport(base::FilePath export_path,
+@@ -502,51 +537,85 @@ void LcDumpCookiesForExport(base::FilePath export_path,
+ // dispatched them, so plain fields need no lock.
+ struct LcCookieInjectState : public base::RefCounted<LcCookieInjectState> {
+   LcCookieInjectState(base::FilePath data_dir_in, std::string sha_in,
+-                      base::FilePath pending_in)
++                      base::FilePath pending_in, std::string gen_in,
++                      int attempts_in, int entries_in)
+       : data_dir(std::move(data_dir_in)),
+         sha(std::move(sha_in)),
+-        pending(std::move(pending_in)) {}
++        pending(std::move(pending_in)),
++        gen(std::move(gen_in)),
++        attempts(attempts_in),
++        entries(entries_in) {}
+ 
+   base::FilePath data_dir;
+   std::string sha;
+   base::FilePath pending;
++  std::string gen;
++  int attempts = 0;
++  int entries = 0;
++  int valid = 0;
++  int success = 0;
+   size_t remaining = 0;
+-  bool all_included = true;
+ 
+  private:
+   friend class base::RefCounted<LcCookieInjectState>;
+   ~LcCookieInjectState() = default;
+ };
+ 
+-void LcFinishCookieInjectBlocking(base::FilePath data_dir, std::string sha,
+-                                  base::FilePath pending) {
+-  if (!sha.empty()) {
+-    base::WriteFile(data_dir.AppendASCII("lc_cookies_done.txt"), sha);
++// Terminal state write for one generation, on a MayBlock task.
++// Order is the invariant: state file first (atomically), legacy
++// done marker second, pending deletion last -- and only for
++// done/failed-invalid. Partial failure keeps pending.
++void LcFinishCookieInjectBlocking(
++    scoped_refptr<LcCookieInjectState> state) {
++  if (state->valid > 0 && state->success == state->valid) {
++    LcWriteCookieStateBlocking(state->data_dir, state->gen, "done",
++                               state->success, 0, state->attempts);
++    if (!state->sha.empty()) {
++      LcWriteFileBlocking(
++          state->data_dir.AppendASCII("lc_cookies_done.txt"),
++          state->sha);
++    }
++    base::DeleteFile(state->pending);
++  } else if (state->valid == 0 && state->entries == 0) {
++    LcWriteCookieStateBlocking(state->data_dir, state->gen, "done",
++                               0, 0, state->attempts);
++    base::DeleteFile(state->pending);
++  } else if (state->valid == 0) {
++    // Entries existed but every one was invalid/expired: not done,
++    // and retrying the same generation cannot change that.
++    LcWriteCookieStateBlocking(state->data_dir, state->gen,
++                               "failed-invalid", 0, state->entries,
++                               state->attempts);
++    base::DeleteFile(state->pending);
++  } else {
++    // Partial exclusion: no done marker, pending kept, attempts+1
++    // so Java quarantines after 3. Cookies that did include are
++    // re-set idempotently (same name/domain/path overwrites
++    // itself) on the retry.
++    LcWriteCookieStateBlocking(state->data_dir, state->gen, "failed",
++                               state->success,
++                               state->valid - state->success,
++                               state->attempts + 1);
+   }
+-  base::DeleteFile(pending);
++}
++
++void LcPostFinishCookieInject(scoped_refptr<LcCookieInjectState> state) {
++  base::ThreadPool::PostTask(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++      base::BindOnce(&LcFinishCookieInjectBlocking, state));
+ }
+ 
+ void LcOnCookieSet(scoped_refptr<LcCookieInjectState> state,
+                    net::CookieAccessResult result) {
+-  if (!result.status.IsInclude()) {
+-    state->all_included = false;
++  if (result.status.IsInclude()) {
++    state->success += 1;
+   }
+   if (--state->remaining != 0) {
+     return;
+   }
+-  if (!state->all_included) {
+-    // At least one cookie was excluded: write no marker and keep the
+-    // pending file, so the whole import retries next launch. Cookies
+-    // that did include are re-set idempotently (same name/domain/path
+-    // overwrites itself) on that retry.
+-    return;
+-  }
+-  base::ThreadPool::PostTask(
+-      FROM_HERE,
+-      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+-       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+-      base::BindOnce(&LcFinishCookieInjectBlocking, state->data_dir,
+-                     state->sha, state->pending));
++  LcPostFinishCookieInject(state);
+ }
+ 
+ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+@@ -575,6 +644,9 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+     if (parsed && parsed->is_dict()) {
+       const base::DictValue& root = parsed->GetDict();
+       std::string sha = LcJsonString(root, "sha256");
++      std::string gen = LcJsonString(root, "gen");
++      int attempts =
++          static_cast<int>(LcJsonNumber(root, "attempts"));
+       const base::ListValue* cookies = root.FindList("cookies");
+       std::vector<std::pair<net::CanonicalCookie, GURL>> to_inject;
+       if (cookies) {
+@@ -644,22 +716,19 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+       }
+       // Dispatch only now that the full set is known, so
+       // state->remaining is exact before any callback can run. The
+-      // done marker + pending deletion happen in LcOnCookieSet, only
+-      // if every callback reports IsInclude; an exclusion keeps the
+-      // pending file for retry on the next launch.
+-      auto state = base::MakeRefCounted<LcCookieInjectState>(data_dir, sha,
+-                                                             pending);
++      // state write + pending deletion happen in LcOnCookieSet /
++      // LcFinishCookieInjectBlocking, only after every callback
++      // reports; partial exclusion keeps pending (attempts+1).
++      auto state = base::MakeRefCounted<LcCookieInjectState>(
++          data_dir, sha, pending, gen, attempts,
++          cookies ? static_cast<int>(cookies->size()) : 0);
++      state->valid = static_cast<int>(to_inject.size());
+       state->remaining = to_inject.size();
+       if (to_inject.empty()) {
+-        // Nothing dispatchable (no cookies list, or every entry
+-        // invalid/expired): vacuously all-included. Finish so the
+-        // pending file does not retry forever.
+-        base::ThreadPool::PostTask(
+-            FROM_HERE,
+-            {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+-             base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+-            base::BindOnce(&LcFinishCookieInjectBlocking, data_dir, sha,
+-                           pending));
++        // Nothing dispatchable: empty generation is done, entries
++        // but none valid is failed-invalid. Either way pending
++        // does not retry forever.
++        LcPostFinishCookieInject(state);
+       } else {
+         for (const auto& [cookie, url] : to_inject) {
+           cookie_manager->SetCanonicalCookie(
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
+index 8c7b78d..d419d87 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
++++ b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "base/functional/callback_helpers.h"
++#include "base/lc_persona.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -265,6 +266,25 @@ std::vector<T> ToStdVector(const Vector<T>& format_vector) {
+   return formats;
+ }
+ 
++// Life Changer media-id reconstruction. FakeMediaId is
++// deterministic in (seed, kind, real HMAC id), so the candidate
++// real ids the processor already holds rebuild the fake->real
++// registry on the spot: a fake id a site saved in an earlier
++// session resolves in a fresh renderer without enumerateDevices.
++// Only the devices enumerateDevices exposes are registered (same
++// keep-filter as MediaDevices::DevicesEnumerated: first
++// audioinput; first front + first back camera, else first two),
++// so reconstruction never makes a filtered-out device selectable
++// by exact id. The caller then re-translates the request
++// constraints via UserMediaRequest::LcResolveDeviceConstraints.
++void LcRegisterCandidate(const char* kind, const String& device_id,
++                         const String& group_id) {
++  base::lc::RegisterMediaId(
++      base::lc::FakeMediaId(kind, device_id.Utf8()), device_id.Utf8());
++  base::lc::RegisterMediaId(
++      base::lc::FakeMediaId("group", group_id.Utf8()), group_id.Utf8());
++}
++
+ Vector<blink::VideoInputDeviceCapabilities> ToVideoInputDeviceCapabilities(
+     const Vector<mojom::blink::VideoInputDeviceCapabilitiesPtr>&
+         input_capabilities) {
+@@ -816,6 +836,13 @@ void UserMediaProcessor::SelectAudioDeviceSettings(
+     UserMediaRequest* user_media_request,
+     Vector<mojom::blink::AudioInputDeviceCapabilitiesPtr>
+         audio_input_capabilities) {
++  if (base::lc::GetPersona().valid &&
++      !audio_input_capabilities.empty()) {
++    const auto& device = audio_input_capabilities[0];
++    LcRegisterCandidate("audioinput", device->device_id,
++                        device->group_id);
++    user_media_request->LcResolveDeviceConstraints();
++  }
+   blink::AudioDeviceCaptureCapabilities capabilities;
+ 
+   if (current_request_info_) {
+@@ -1072,6 +1099,42 @@ void UserMediaProcessor::SelectVideoDeviceSettings(
+   }
+ 
+   current_request_info_->EndTrace("GetVideoInputCapabilities");
++  if (base::lc::GetPersona().valid &&
++      !video_input_capabilities.empty()) {
++    // Same keep-filter as enumerateDevices (see LcRegisterCandidate).
++    wtf_size_t first_user = video_input_capabilities.size();
++    wtf_size_t first_environment = video_input_capabilities.size();
++    for (wtf_size_t j = 0; j < video_input_capabilities.size(); ++j) {
++      if (video_input_capabilities[j]->facing_mode ==
++              mojom::blink::FacingMode::kUser &&
++          first_user == video_input_capabilities.size()) {
++        first_user = j;
++      }
++      if (video_input_capabilities[j]->facing_mode ==
++              mojom::blink::FacingMode::kEnvironment &&
++          first_environment == video_input_capabilities.size()) {
++        first_environment = j;
++      }
++    }
++    Vector<wtf_size_t> keep;
++    if (first_user < video_input_capabilities.size() &&
++        first_environment < video_input_capabilities.size()) {
++      keep.push_back(std::min(first_user, first_environment));
++      keep.push_back(std::max(first_user, first_environment));
++    } else {
++      for (wtf_size_t j = 0;
++           j < video_input_capabilities.size() && keep.size() < 2u;
++           ++j) {
++        keep.push_back(j);
++      }
++    }
++    for (wtf_size_t j : keep) {
++      const auto& device = video_input_capabilities[j];
++      LcRegisterCandidate("videoinput", device->device_id,
++                          device->group_id);
++    }
++    user_media_request->LcResolveDeviceConstraints();
++  }
+   DCHECK(current_request_info_->stream_controls()->video.requested());
+   DCHECK(blink::IsDeviceMediaType(
+       current_request_info_->stream_controls()->video.stream_type));
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_request.cc b/third_party/blink/renderer/modules/mediastream/user_media_request.cc
+index dde5786..28e14c8 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_request.cc
++++ b/third_party/blink/renderer/modules/mediastream/user_media_request.cc
+@@ -796,6 +796,14 @@ MediaConstraints UserMediaRequest::AudioConstraints() const {
+   return audio_;
+ }
+ 
++void UserMediaRequest::LcResolveDeviceConstraints() {
++  if (media_type_ != UserMediaRequestType::kUserMedia) {
++    return;
++  }
++  audio_ = LcMapConstraints(audio_, "audioinput", /*to_real=*/true);
++  video_ = LcMapConstraints(video_, "videoinput", /*to_real=*/true);
++}
++
+ MediaConstraints UserMediaRequest::VideoConstraints() const {
+   return video_;
+ }
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_request.h b/third_party/blink/renderer/modules/mediastream/user_media_request.h
+index 11a9bb5..c14425b 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_request.h
++++ b/third_party/blink/renderer/modules/mediastream/user_media_request.h
+@@ -131,6 +131,13 @@ class MODULES_EXPORT UserMediaRequest final
+   bool Video() const;
+   MediaConstraints AudioConstraints() const;
+   MediaConstraints VideoConstraints() const;
++  // Life Changer: re-run fake->real device/group id translation on
++  // the stored constraints. Called by UserMediaProcessor after it
++  // registers candidate devices reconstructed from the persona, so
++  // ids a site saved in an earlier session (new renderer, empty
++  // registry) resolve without enumerateDevices. Idempotent:
++  // already-real ids are not registry keys.
++  void LcResolveDeviceConstraints();
+   // The MediaStreamType for the audio part of a request with audio. Returns
+   // NO_SERVICE for requests where Audio() == false.
+   mojom::blink::MediaStreamType AudioMediaStreamType() const;
