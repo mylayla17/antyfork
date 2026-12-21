@@ -1,0 +1,1194 @@
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 31655cd..bbf2aac 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -112,6 +112,8 @@ if (_is_default_toolchain) {
+       "java/res_base/anim/no_anim.xml",
+       "java/res_base/drawable/ic_launcher.xml",
+       "java/res_base/drawable/ic_launcher_round.xml",
++      "java/res_base/drawable/lc_icon_background.xml",
++      "java/res_base/drawable/lc_icon_foreground.xml",
+       "java/res_base/font/chrome_google_sans.xml",
+       "java/res_base/font/chrome_google_sans_bold.xml",
+       "java/res_base/font/chrome_google_sans_medium.xml",
+@@ -2197,6 +2199,8 @@ if (_is_default_toolchain) {
+       "java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatAppComponentFactory.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java",
++      "java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java",
++      "java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatBackupAgent.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatContentProvider.java",
+       "java/src/org/chromium/chrome/browser/base/SplitCompatCustomTabsService.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 6b86cc1..fd00063 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -667,6 +667,15 @@ by a child template that "extends" this file.
+             <property android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
+                 android:value="true" />
+         </activity>
++        <activity android:name="org.chromium.chrome.browser.lifechanger.LcProfileManagerActivity"
++            android:exported="true"
++            android:theme="@android:style/Theme.Material.NoActionBar"
++            android:label="Life Changer">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++            </intent-filter>
++        </activity>
+         <activity-alias android:name="com.google.android.apps.chrome.Main"
+             android:targetActivity="org.chromium.chrome.browser.ChromeTabbedActivity"
+             android:exported="true">
+@@ -675,7 +684,6 @@ by a child template that "extends" this file.
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.DEFAULT" />
+-                <category android:name="android.intent.category.LAUNCHER" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <category android:name="android.intent.category.APP_BROWSER" />
+                 {% if channel in ['dev', 'canary', 'default'] %}
+diff --git a/chrome/android/java/res_base/drawable/ic_launcher.xml b/chrome/android/java/res_base/drawable/ic_launcher.xml
+index e5a868e..b485496 100644
+--- a/chrome/android/java/res_base/drawable/ic_launcher.xml
++++ b/chrome/android/java/res_base/drawable/ic_launcher.xml
+@@ -1,12 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!--
+-Copyright 2022 The Chromium Authors
+-Use of this source code is governed by a BSD-style license that can be
+-found in the LICENSE file.
+--->
+-
+-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android" >
+-    <background android:drawable="@android:color/white"/>
+-    <foreground android:drawable="@mipmap/layered_app_icon"/>
+-    <monochrome android:drawable="@drawable/themed_app_icon"/>
++<!-- Life Changer launcher icon: lime-to-teal bolt on dark. -->
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/lc_icon_background"/>
++    <foreground android:drawable="@drawable/lc_icon_foreground"/>
+ </adaptive-icon>
+diff --git a/chrome/android/java/res_base/drawable/ic_launcher_round.xml b/chrome/android/java/res_base/drawable/ic_launcher_round.xml
+index 2159da0..b485496 100644
+--- a/chrome/android/java/res_base/drawable/ic_launcher_round.xml
++++ b/chrome/android/java/res_base/drawable/ic_launcher_round.xml
+@@ -1,12 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!--
+-Copyright 2022 The Chromium Authors
+-Use of this source code is governed by a BSD-style license that can be
+-found in the LICENSE file.
+--->
+-
+-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android" >
+-    <background android:drawable="@mipmap/layered_app_icon_background"/>
+-    <foreground android:drawable="@mipmap/layered_app_icon_foreground"/>
+-    <monochrome android:drawable="@drawable/themed_app_icon"/>
++<!-- Life Changer launcher icon: lime-to-teal bolt on dark. -->
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/lc_icon_background"/>
++    <foreground android:drawable="@drawable/lc_icon_foreground"/>
+ </adaptive-icon>
+diff --git a/chrome/android/java/res_base/drawable/lc_icon_background.xml b/chrome/android/java/res_base/drawable/lc_icon_background.xml
+new file mode 100644
+index 0000000..9592976
+--- /dev/null
++++ b/chrome/android/java/res_base/drawable/lc_icon_background.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#0c1015"/>
++</shape>
+diff --git a/chrome/android/java/res_base/drawable/lc_icon_foreground.xml b/chrome/android/java/res_base/drawable/lc_icon_foreground.xml
+new file mode 100644
+index 0000000..07504ba
+--- /dev/null
++++ b/chrome/android/java/res_base/drawable/lc_icon_foreground.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="108"
++    android:viewportHeight="108">
++    <path
++        android:fillColor="#b8e62e"
++        android:pathData="M62,14 L30,60 L50,60 L42,94 L80,46 L58,46 Z"/>
++    <path
++        android:fillColor="#2dd4bf"
++        android:fillAlpha="0.55"
++        android:pathData="M62,14 L58,46 L80,46 L42,94 L50,60 L62,60 Z"/>
++</vector>
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index cc1f2a3..67c5b9b 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -7,7 +7,7 @@ found in the LICENSE file.
+ 
+ <resources xmlns:android="http://schemas.android.com/apk/res/android">
+     <!-- The application name displayed to the user. -->
+-    <string name="app_name" translatable="false">Chromium</string>
++    <string name="app_name" translatable="false">Life Changer</string>
+     <string name="bookmark_widget_title" translatable="false">Chromium bookmarks</string>
+     <string name="search_widget_title" translatable="false">Chromium search</string>
+     <string name="quick_action_search_widget_title" translatable="false">Chromium quick action search</string>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+index 19c3b81..694cea5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+@@ -27,7 +27,6 @@ import org.chromium.base.IntentUtils;
+ import org.chromium.base.LocaleUtils;
+ import org.chromium.base.Log;
+ import org.chromium.base.PackageUtils;
+-import org.chromium.base.PathUtils;
+ import org.chromium.base.ServiceLoaderUtil;
+ import org.chromium.base.TraceEvent;
+ import org.chromium.base.library_loader.LibraryLoader;
+@@ -41,6 +40,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.crash.ApplicationStatusTracker;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
++import org.chromium.chrome.browser.lifechanger.LcProfiles;
+ import org.chromium.chrome.browser.language.AppLocaleUtils;
+ import org.chromium.chrome.browser.language.GlobalAppLocaleController;
+ import org.chromium.chrome.browser.metrics.UmaUtils;
+@@ -151,6 +151,11 @@ public class SplitCompatApplication extends Application {
+             }
+         }
+ 
++        if (isBrowserProcess) {
++            // Life Changer: per-profile SharedPreferences. Wrap after
++            // the locale override above so the wrapper is the base.
++            context = LcProfiles.wrapContext(context);
++        }
+         super.attachBaseContext(context);
+         // Perform initialization of globals common to all processes.
+         ContextUtils.initApplicationContext(this);
+@@ -224,7 +229,9 @@ public class SplitCompatApplication extends Application {
+             // (see ChildProcessService.java).
+             CommandLineInitUtil.initCommandLine(
+                     COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
+-            PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
++            // Life Changer: per-profile data/cache dirs, persona and
++            // optional proxy switches (Direct = no proxy switch).
++            LcProfiles.applyStartup(this);
+             // Register for activity lifecycle callbacks. Must be done before any activities are
+             // created and is needed only by processes that use the ApplicationStatus api (which
+             // for Chrome is just the browser process).
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+new file mode 100644
+index 0000000..a3ac6ac
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -0,0 +1,502 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lifechanger;
++
++import android.app.Activity;
++import android.app.AlarmManager;
++import android.app.AlertDialog;
++import android.app.PendingIntent;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Bundle;
++import android.os.Process;
++import android.text.Editable;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Spinner;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import java.io.BufferedReader;
++import java.io.InputStreamReader;
++import java.net.HttpURLConnection;
++import java.net.InetSocketAddress;
++import java.net.Proxy;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Life Changer profile manager. Launcher activity: list, search,
++ * create, duplicate, delete, edit (preset/language/timezone/optional
++ * proxy) and Launch. Programmatic views only, palette from the
++ * approved UX: background #0c1015, lime #b8e62e to teal #2dd4bf.
++ */
++public class LcProfileManagerActivity extends Activity {
++    private static final int BG = Color.parseColor("#0c1015");
++    private static final int CARD = Color.parseColor("#131922");
++    private static final int LINE = Color.parseColor("#232e3d");
++    private static final int TEXT = Color.parseColor("#eef3f8");
++    private static final int MUTED = Color.parseColor("#93a3b5");
++    private static final int LIME = Color.parseColor("#b8e62e");
++    private static final int TEAL = Color.parseColor("#2dd4bf");
++    private static final int AMBER = Color.parseColor("#f5b84c");
++    private static final int RED = Color.parseColor("#f26d6d");
++    private static final String[] PROXY_TYPES = {"direct", "http", "https", "socks5"};
++    private static final String[] PROXY_LABELS = {
++        "Direct (tanpa proxy / VPN eksternal)", "HTTP", "HTTPS", "SOCKS5"
++    };
++
++    private static boolean sRestartNeeded;
++    private LinearLayout mList;
++    private String mQuery = "";
++
++    private int dp(int v) {
++        return Math.round(v * getResources().getDisplayMetrics().density);
++    }
++
++    private GradientDrawable rounded(int color, int radiusDp) {
++        GradientDrawable d = new GradientDrawable();
++        d.setColor(color);
++        d.setCornerRadius(dp(radiusDp));
++        return d;
++    }
++
++    private TextView text(String s, int sizeSp, int color, boolean bold) {
++        TextView t = new TextView(this);
++        t.setText(s);
++        t.setTextSize(sizeSp);
++        t.setTextColor(color);
++        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
++        return t;
++    }
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        ScrollView scroll = new ScrollView(this);
++        scroll.setBackgroundColor(BG);
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        root.setPadding(dp(18), dp(22), dp(18), dp(28));
++        scroll.addView(root);
++
++        TextView title = text("⚡ Life Changer", 26, TEXT, true);
++        root.addView(title);
++        TextView sub = text("Profil antidetect · preset mengikuti HP ini",
++                13, MUTED, false);
++        sub.setPadding(0, dp(4), 0, dp(16));
++        root.addView(sub);
++
++        EditText search = new EditText(this);
++        search.setHint("Cari profil, tag, proxy…");
++        search.setHintTextColor(MUTED);
++        search.setTextColor(TEXT);
++        search.setSingleLine(true);
++        search.setBackground(rounded(CARD, 14));
++        search.setPadding(dp(14), dp(12), dp(14), dp(12));
++        search.addTextChangedListener(new TextWatcher() {
++            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
++            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
++                mQuery = s.toString().toLowerCase(Locale.ROOT);
++                render();
++            }
++            @Override public void afterTextChanged(Editable s) {}
++        });
++        root.addView(search);
++
++        mList = new LinearLayout(this);
++        mList.setOrientation(LinearLayout.VERTICAL);
++        root.addView(mList);
++
++        Button add = new Button(this);
++        add.setText("+  Profil Baru");
++        add.setTextColor(Color.parseColor("#0c1015"));
++        add.setTypeface(Typeface.DEFAULT_BOLD);
++        GradientDrawable grad = new GradientDrawable(
++                GradientDrawable.Orientation.LEFT_RIGHT, new int[] {LIME, TEAL});
++        grad.setCornerRadius(dp(16));
++        add.setBackground(grad);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
++        lp.topMargin = dp(16);
++        add.setLayoutParams(lp);
++        add.setOnClickListener(v -> editProfile(null));
++        root.addView(add);
++
++        setContentView(scroll);
++        render();
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (mList != null) render();
++    }
++
++    private void render() {
++        mList.removeAllViews();
++        List<LcProfiles.Profile> profiles = LcProfiles.load(this);
++        String activeId = LcProfiles.activeId(this);
++        int shown = 0;
++        for (LcProfiles.Profile p : profiles) {
++            String hay = (p.name + " " + p.tag + " " + p.proxyLabel())
++                    .toLowerCase(Locale.ROOT);
++            if (!mQuery.isEmpty() && !hay.contains(mQuery)) continue;
++            shown++;
++            mList.addView(card(p, p.id.equals(activeId)));
++        }
++        if (shown == 0) {
++            TextView empty = text("Tidak ada profil cocok.", 14, MUTED, false);
++            empty.setPadding(0, dp(20), 0, 0);
++            mList.addView(empty);
++        }
++    }
++
++    private View card(LcProfiles.Profile p, boolean active) {
++        LinearLayout card = new LinearLayout(this);
++        card.setOrientation(LinearLayout.VERTICAL);
++        card.setBackground(rounded(CARD, 20));
++        card.setPadding(dp(16), dp(14), dp(16), dp(14));
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        lp.topMargin = dp(12);
++        card.setLayoutParams(lp);
++
++        LcProfiles.Preset preset = LcProfiles.presetById(this, p.presetId);
++        boolean matches = LcProfiles.presetMatchesHost(this, p);
++
++        TextView name = text((active ? "● " : "○ ") + p.name, 17, TEXT, true);
++        card.addView(name);
++        TextView meta = text(preset.label + " · " + preset.width + "×" + preset.height
++                + " · " + p.timezone, 13, MUTED, false);
++        meta.setPadding(0, dp(3), 0, 0);
++        card.addView(meta);
++        int proxyColor = "direct".equals(p.proxyType) ? MUTED
++                : (p.hasProxy() ? TEAL : AMBER);
++        TextView proxy = text(p.proxyLabel()
++                + (p.tag.isEmpty() ? "" : "  ·  " + p.tag), 13, proxyColor, false);
++        proxy.setPadding(0, dp(3), 0, 0);
++        card.addView(proxy);
++        if (!matches) {
++            TextView warn = text("⚠ Preset tidak cocok dengan HP ini", 13, AMBER, true);
++            warn.setPadding(0, dp(3), 0, 0);
++            card.addView(warn);
++        }
++
++        LinearLayout row = new LinearLayout(this);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setPadding(0, dp(12), 0, 0);
++        Button launch = new Button(this);
++        launch.setText("▶ Launch");
++        launch.setTextColor(Color.parseColor("#0c1015"));
++        launch.setTypeface(Typeface.DEFAULT_BOLD);
++        GradientDrawable grad = new GradientDrawable(
++                GradientDrawable.Orientation.LEFT_RIGHT, new int[] {LIME, TEAL});
++        grad.setCornerRadius(dp(13));
++        launch.setBackground(grad);
++        launch.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 2f));
++        launch.setOnClickListener(v -> launch(p));
++        row.addView(launch);
++        row.addView(smallButton("Edit", v -> editProfile(p)));
++        row.addView(smallButton("Duplikat", v -> duplicate(p)));
++        row.addView(smallButton("Hapus", v -> confirmDelete(p, active)));
++        card.addView(row);
++        return card;
++    }
++
++    private Button smallButton(String label, View.OnClickListener listener) {
++        Button b = new Button(this);
++        b.setText(label);
++        b.setTextColor(TEXT);
++        b.setBackground(rounded(Color.parseColor("#171f2a"), 13));
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
++        lp.leftMargin = dp(8);
++        b.setLayoutParams(lp);
++        b.setOnClickListener(listener);
++        return b;
++    }
++
++    private EditText field(LinearLayout parent, String hint, String value) {
++        EditText e = new EditText(this);
++        e.setHint(hint);
++        e.setText(value == null ? "" : value);
++        e.setSingleLine(true);
++        parent.addView(e);
++        return e;
++    }
++
++    private void editProfile(LcProfiles.Profile existing) {
++        boolean isNew = existing == null;
++        LcProfiles.Profile p = isNew
++                ? LcProfiles.newProfile(this, "") : existing;
++        ScrollView scroll = new ScrollView(this);
++        LinearLayout form = new LinearLayout(this);
++        form.setOrientation(LinearLayout.VERTICAL);
++        form.setPadding(dp(20), dp(10), dp(20), dp(10));
++        scroll.addView(form);
++
++        EditText name = field(form, "Nama profil", isNew ? "" : p.name);
++        EditText tag = field(form, "Tag (mis. FB Farming)", p.tag);
++
++        List<LcProfiles.Preset> presets = LcProfiles.matchingPresets(this);
++        List<String> presetLabels = new ArrayList<>();
++        int presetIndex = 0;
++        for (int i = 0; i < presets.size(); i++) {
++            presetLabels.add(presets.get(i).label);
++            if (presets.get(i).id.equals(p.presetId)) presetIndex = i;
++        }
++        TextView presetLabel = text("Preset perangkat (mengikuti HP ini)", 13, Color.DKGRAY, true);
++        form.addView(presetLabel);
++        Spinner presetSpinner = new Spinner(this);
++        presetSpinner.setAdapter(new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_dropdown_item, presetLabels));
++        presetSpinner.setSelection(presetIndex);
++        form.addView(presetSpinner);
++
++        EditText language = field(form, "Bahasa (mis. id-ID)", p.language);
++        EditText timezone = field(form, "Timezone (mis. Asia/Jakarta)", p.timezone);
++
++        TextView proxyLabel = text("Proxy (opsional)", 13, Color.DKGRAY, true);
++        form.addView(proxyLabel);
++        Spinner proxySpinner = new Spinner(this);
++        proxySpinner.setAdapter(new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_dropdown_item, PROXY_LABELS));
++        int proxyIndex = 0;
++        for (int i = 0; i < PROXY_TYPES.length; i++) {
++            if (PROXY_TYPES[i].equals(p.proxyType)) proxyIndex = i;
++        }
++        proxySpinner.setSelection(proxyIndex);
++        form.addView(proxySpinner);
++        EditText host = field(form, "Host proxy", p.proxyHost);
++        EditText port = field(form, "Port proxy",
++                p.proxyPort > 0 ? String.valueOf(p.proxyPort) : "");
++        port.setInputType(InputType.TYPE_CLASS_NUMBER);
++        EditText user = field(form, "Username proxy (opsional)", p.proxyUser);
++
++        Button testIp = new Button(this);
++        testIp.setText("Tes IP");
++        testIp.setOnClickListener(v -> {
++            LcProfiles.Profile draft = copyOf(p);
++            applyForm(draft, name, tag, presets, presetSpinner, language,
++                    timezone, proxySpinner, host, port, user);
++            testIp(draft);
++        });
++        form.addView(testIp);
++
++        new AlertDialog.Builder(this)
++                .setTitle(isNew ? "Profil Baru" : "Edit Profil")
++                .setView(scroll)
++                .setNegativeButton("Batal", null)
++                .setPositiveButton("Simpan", (dialog, which) -> {
++                    applyForm(p, name, tag, presets, presetSpinner, language,
++                            timezone, proxySpinner, host, port, user);
++                    if (!"direct".equals(p.proxyType) && !p.hasProxy()) {
++                        Toast.makeText(this,
++                                "Proxy belum lengkap: isi host dan port, "
++                                        + "atau pilih Direct.",
++                                Toast.LENGTH_LONG).show();
++                        return;
++                    }
++                    List<LcProfiles.Profile> list = LcProfiles.load(this);
++                    boolean replaced = false;
++                    for (int i = 0; i < list.size(); i++) {
++                        if (list.get(i).id.equals(p.id)) {
++                            list.set(i, p);
++                            replaced = true;
++                        }
++                    }
++                    if (!replaced) list.add(p);
++                    LcProfiles.save(this, list);
++                    render();
++                    if (!isNew && p.id.equals(LcProfiles.activeId(this))) {
++                        sRestartNeeded = true;
++                        Toast.makeText(this,
++                                "Perubahan profil aktif berlaku setelah Launch ulang.",
++                                Toast.LENGTH_LONG).show();
++                    }
++                })
++                .show();
++    }
++
++    private LcProfiles.Profile copyOf(LcProfiles.Profile p) {
++        LcProfiles.Profile c = new LcProfiles.Profile();
++        c.id = p.id;
++        c.name = p.name;
++        c.tag = p.tag;
++        c.created = p.created;
++        c.seed = p.seed;
++        c.presetId = p.presetId;
++        c.language = p.language;
++        c.timezone = p.timezone;
++        c.proxyType = p.proxyType;
++        c.proxyHost = p.proxyHost;
++        c.proxyPort = p.proxyPort;
++        c.proxyUser = p.proxyUser;
++        return c;
++    }
++
++    private void applyForm(LcProfiles.Profile p, EditText name, EditText tag,
++            List<LcProfiles.Preset> presets, Spinner presetSpinner,
++            EditText language, EditText timezone, Spinner proxySpinner,
++            EditText host, EditText port, EditText user) {
++        String n = name.getText().toString().trim();
++        p.name = n.isEmpty() ? "Profil baru" : n;
++        p.tag = tag.getText().toString().trim();
++        int pi = presetSpinner.getSelectedItemPosition();
++        if (pi >= 0 && pi < presets.size()) p.presetId = presets.get(pi).id;
++        String lang = language.getText().toString().trim();
++        if (!lang.isEmpty()) p.language = lang;
++        String tz = timezone.getText().toString().trim();
++        if (!tz.isEmpty()) p.timezone = tz;
++        int xi = proxySpinner.getSelectedItemPosition();
++        p.proxyType = PROXY_TYPES[Math.max(0, Math.min(xi, PROXY_TYPES.length - 1))];
++        p.proxyHost = host.getText().toString().trim();
++        try {
++            p.proxyPort = Integer.parseInt(port.getText().toString().trim());
++        } catch (Exception e) {
++            p.proxyPort = 0;
++        }
++        p.proxyUser = user.getText().toString().trim();
++    }
++
++    private void duplicate(LcProfiles.Profile p) {
++        if (p.id.equals(LcProfiles.activeId(this))) {
++            Toast.makeText(this,
++                    "Profil aktif tidak bisa diduplikat saat dipakai. "
++                            + "Launch profil lain dulu.",
++                    Toast.LENGTH_LONG).show();
++            return;
++        }
++        LcProfiles.Profile copy = copyOf(p);
++        LcProfiles.Profile fresh = LcProfiles.newProfile(this, p.name + " salinan");
++        copy.id = fresh.id;
++        copy.seed = fresh.seed;
++        copy.created = System.currentTimeMillis();
++        copy.name = p.name + " salinan";
++        new Thread(() -> {
++            LcProfiles.copyProfileData(this, p.id, copy.id);
++            runOnUiThread(() -> {
++                List<LcProfiles.Profile> list = LcProfiles.load(this);
++                list.add(copy);
++                LcProfiles.save(this, list);
++                render();
++                Toast.makeText(this, "Profil diduplikat.", Toast.LENGTH_SHORT).show();
++            });
++        }).start();
++    }
++
++    private void confirmDelete(LcProfiles.Profile p, boolean active) {
++        if (active) {
++            Toast.makeText(this,
++                    "Profil aktif tidak bisa dihapus. Launch profil lain dulu.",
++                    Toast.LENGTH_LONG).show();
++            return;
++        }
++        new AlertDialog.Builder(this)
++                .setTitle("Hapus profil?")
++                .setMessage("Data profil \"" + p.name
++                        + "\" (cookie, storage, history) dihapus permanen.")
++                .setNegativeButton("Batal", null)
++                .setPositiveButton("Hapus", (dialog, which) -> {
++                    List<LcProfiles.Profile> list = LcProfiles.load(this);
++                    list.removeIf(x -> x.id.equals(p.id));
++                    if (list.isEmpty()) {
++                        Toast.makeText(this,
++                                "Minimal satu profil harus ada.",
++                                Toast.LENGTH_LONG).show();
++                        return;
++                    }
++                    LcProfiles.save(this, list);
++                    new Thread(() -> LcProfiles.deleteProfileData(this, p.id)).start();
++                    render();
++                })
++                .show();
++    }
++
++    private void testIp(LcProfiles.Profile p) {
++        Toast.makeText(this, "Mengetes IP…", Toast.LENGTH_SHORT).show();
++        new Thread(() -> {
++            String result;
++            HttpURLConnection conn = null;
++            try {
++                URL url = new URL("https://api.ipify.org");
++                if (p.hasProxy()) {
++                    Proxy.Type type = "socks5".equals(p.proxyType)
++                            ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
++                    Proxy proxy = new Proxy(type,
++                            new InetSocketAddress(p.proxyHost, p.proxyPort));
++                    conn = (HttpURLConnection) url.openConnection(proxy);
++                } else {
++                    // Direct: no proxy object, system routing applies,
++                    // including an external VPN if one is active.
++                    conn = (HttpURLConnection) url.openConnection();
++                }
++                conn.setConnectTimeout(10000);
++                conn.setReadTimeout(10000);
++                long start = System.currentTimeMillis();
++                try (BufferedReader reader = new BufferedReader(
++                        new InputStreamReader(conn.getInputStream(),
++                                StandardCharsets.UTF_8))) {
++                    String ip = reader.readLine();
++                    long ms = System.currentTimeMillis() - start;
++                    result = "IP: " + ip + " · " + ms + " ms · " + p.proxyLabel();
++                }
++            } catch (Exception e) {
++                result = "Tes IP gagal: " + e.getMessage();
++            } finally {
++                if (conn != null) conn.disconnect();
++            }
++            String msg = result;
++            runOnUiThread(() -> new AlertDialog.Builder(this)
++                    .setTitle("Hasil Tes IP")
++                    .setMessage(msg)
++                    .setPositiveButton("OK", null)
++                    .show());
++        }).start();
++    }
++
++    private void launch(LcProfiles.Profile p) {
++        String activeId = LcProfiles.activeId(this);
++        Intent browser = Intent.makeRestartActivityTask(
++                new android.content.ComponentName(getPackageName(),
++                        "org.chromium.chrome.browser.ChromeTabbedActivity"));
++        if (p.id.equals(activeId) && !sRestartNeeded) {
++            Intent normal = new Intent();
++            normal.setClassName(getPackageName(),
++                    "org.chromium.chrome.browser.ChromeTabbedActivity");
++            normal.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            startActivity(normal);
++            return;
++        }
++        sRestartNeeded = false;
++        // Switch profile: persist choice, schedule relaunch of the
++        // browser in a fresh process, then kill this process so the
++        // next attachBaseContext installs the new profile's dirs.
++        LcProfiles.setActiveId(this, p.id);
++        PendingIntent pending = PendingIntent.getActivity(this, 0, browser,
++                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
++        AlarmManager alarm = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
++        if (alarm != null) {
++            alarm.set(AlarmManager.RTC, System.currentTimeMillis() + 400, pending);
++        }
++        Toast.makeText(this, "Beralih ke profil " + p.name + "…",
++                Toast.LENGTH_SHORT).show();
++        finish();
++        Process.killProcess(Process.myPid());
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+new file mode 100644
+index 0000000..1225fbc
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -0,0 +1,501 @@
++// Copyright 2026 The Life Changer Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lifechanger;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.content.ContextWrapper;
++import android.content.SharedPreferences;
++import android.os.Build;
++import android.util.DisplayMetrics;
++
++import org.chromium.base.CommandLine;
++import org.chromium.base.PathUtils;
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.nio.charset.StandardCharsets;
++import java.security.SecureRandom;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Life Changer profile registry, adaptive presets and startup wiring.
++ *
++ * All state lives under files/lifechanger/, outside any profile data
++ * directory, so it can be read in attachBaseContext before PathUtils
++ * suffix is installed. Each profile gets its own private data directory
++ * (app_lc_<id>), its own cache subdirectory and its own
++ * SharedPreferences file name, so cookies, storage, history and the
++ * default shared preferences do not leak between profiles.
++ */
++public final class LcProfiles {
++    private LcProfiles() {}
++
++    public static final class Profile {
++        public String id;
++        public String name;
++        public String tag = "";
++        public long created;
++        public String seed;
++        public String presetId = "host";
++        public String language = "id-ID";
++        public String timezone = "Asia/Jakarta";
++        /** direct | http | https | socks5. Direct is the default and
++         *  means no proxy switch at all, so a system VPN outside the
++         *  app keeps working untouched. */
++        public String proxyType = "direct";
++        public String proxyHost = "";
++        public int proxyPort = 0;
++        public String proxyUser = "";
++
++        JSONObject toJson() throws Exception {
++            JSONObject o = new JSONObject();
++            o.put("id", id);
++            o.put("name", name);
++            o.put("tag", tag);
++            o.put("created", created);
++            o.put("seed", seed);
++            o.put("presetId", presetId);
++            o.put("language", language);
++            o.put("timezone", timezone);
++            o.put("proxyType", proxyType);
++            o.put("proxyHost", proxyHost);
++            o.put("proxyPort", proxyPort);
++            o.put("proxyUser", proxyUser);
++            return o;
++        }
++
++        static Profile fromJson(JSONObject o) {
++            Profile p = new Profile();
++            p.id = o.optString("id", "");
++            p.name = o.optString("name", "Profil");
++            p.tag = o.optString("tag", "");
++            p.created = o.optLong("created", 0);
++            p.seed = o.optString("seed", "");
++            p.presetId = o.optString("presetId", "host");
++            p.language = o.optString("language", "id-ID");
++            p.timezone = o.optString("timezone", "Asia/Jakarta");
++            p.proxyType = o.optString("proxyType", "direct");
++            p.proxyHost = o.optString("proxyHost", "");
++            p.proxyPort = o.optInt("proxyPort", 0);
++            p.proxyUser = o.optString("proxyUser", "");
++            return p;
++        }
++
++        public boolean hasProxy() {
++            return !"direct".equals(proxyType) && !proxyHost.isEmpty()
++                    && proxyPort > 0 && proxyPort <= 65535;
++        }
++
++        public String proxyLabel() {
++            if ("direct".equals(proxyType)) return "Direct / VPN eksternal";
++            if (!hasProxy()) return proxyType.toUpperCase(Locale.US) + " belum lengkap";
++            return proxyType.toUpperCase(Locale.US) + " " + proxyHost + ":" + proxyPort;
++        }
++    }
++
++    /** One hardware cluster in the preset database. Models in a cluster
++     *  share SoC/GPU class, resolution and DPR, so a preset never asks
++     *  the host hardware to pretend to be something it is not. The
++     *  database is data, not code paths: adding hundreds of models is
++     *  adding rows here (later moved to a JSON asset). */
++    public static final class Preset {
++        public final String id;
++        public final String label;
++        public final String manufacturer;
++        public final String model;
++        public final int width;
++        public final int height;
++        public final int densityDpi;
++        public final String gpu;
++        public final int cores;
++        public final int deviceMemoryGb;
++
++        Preset(String id, String label, String manufacturer, String model,
++                int width, int height, int densityDpi, String gpu, int cores,
++                int deviceMemoryGb) {
++            this.id = id;
++            this.label = label;
++            this.manufacturer = manufacturer;
++            this.model = model;
++            this.width = width;
++            this.height = height;
++            this.densityDpi = densityDpi;
++            this.gpu = gpu;
++            this.cores = cores;
++            this.deviceMemoryGb = deviceMemoryGb;
++        }
++
++        public String userAgent() {
++            // M1 only: model-correct UA. Client Hints and the rest of
++            // the persona are engine patches (M2); do not fake them here.
++            return "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE + "; "
++                    + model + ") AppleWebKit/537.36 (KHTML, like Gecko) "
++                    + "Chrome/159.0.0.0 Mobile Safari/537.36";
++        }
++    }
++
++    // Cluster: Snapdragon 7s Gen 2 / Adreno 710 / 1220x2712 / 446ppi.
++    private static final Preset[] PRESETS = {
++        new Preset("poco-x6-5g", "POCO X6 5G", "Xiaomi", "2311DRK48G",
++                1220, 2712, 446, "Adreno (TM) 710", 8, 8),
++        new Preset("redmi-note-13-pro-5g", "Redmi Note 13 Pro 5G", "Xiaomi",
++                "2312DRA50G", 1220, 2712, 446, "Adreno (TM) 710", 8, 8),
++    };
++
++    private static File sDir;
++    private static String sActiveId;
++    private static Profile sActiveProfile;
++
++    private static File dir(Context context) {
++        if (sDir == null) {
++            sDir = new File(context.getFilesDir(), "lifechanger");
++            //noinspection ResultOfMethodCallIgnored
++            sDir.mkdirs();
++        }
++        return sDir;
++    }
++
++    private static String readFile(File f) {
++        try (FileInputStream in = new FileInputStream(f)) {
++            byte[] buf = new byte[(int) Math.min(f.length(), 1 << 20)];
++            int n = in.read(buf);
++            return n <= 0 ? "" : new String(buf, 0, n, StandardCharsets.UTF_8);
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    private static void writeFile(File f, String text) {
++        try {
++            File parent = f.getParentFile();
++            if (parent != null) {
++                //noinspection ResultOfMethodCallIgnored
++                parent.mkdirs();
++            }
++            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
++            try (FileOutputStream out = new FileOutputStream(tmp)) {
++                out.write(text.getBytes(StandardCharsets.UTF_8));
++            }
++            if (!tmp.renameTo(f)) {
++                try (FileOutputStream out = new FileOutputStream(f)) {
++                    out.write(text.getBytes(StandardCharsets.UTF_8));
++                }
++                //noinspection ResultOfMethodCallIgnored
++                tmp.delete();
++            }
++        } catch (Exception ignored) {
++            // Registry write failure must never crash startup; the
++            // in-memory profile still applies for this process.
++        }
++    }
++
++    public static synchronized List<Profile> load(Context context) {
++        List<Profile> list = new ArrayList<>();
++        String text = readFile(new File(dir(context), "profiles.json"));
++        if (!text.isEmpty()) {
++            try {
++                JSONArray arr = new JSONArray(text);
++                for (int i = 0; i < arr.length(); i++) {
++                    Profile p = Profile.fromJson(arr.getJSONObject(i));
++                    if (isValidId(p.id)) list.add(p);
++                }
++            } catch (Exception ignored) {
++            }
++        }
++        if (list.isEmpty()) {
++            Profile p = newProfile(context, "Profil 1");
++            list.add(p);
++            save(context, list);
++            setActiveId(context, p.id);
++        }
++        return list;
++    }
++
++    public static synchronized void save(Context context, List<Profile> list) {
++        try {
++            JSONArray arr = new JSONArray();
++            for (Profile p : list) arr.put(p.toJson());
++            writeFile(new File(dir(context), "profiles.json"), arr.toString());
++        } catch (Exception ignored) {
++        }
++    }
++
++    public static boolean isValidId(String id) {
++        return id != null && id.matches("p[0-9a-f]{8}");
++    }
++
++    private static String newId() {
++        byte[] b = new byte[4];
++        new SecureRandom().nextBytes(b);
++        StringBuilder sb = new StringBuilder("p");
++        for (byte x : b) sb.append(String.format(Locale.US, "%02x", x));
++        return sb.toString();
++    }
++
++    private static String newSeed() {
++        byte[] b = new byte[16];
++        new SecureRandom().nextBytes(b);
++        StringBuilder sb = new StringBuilder();
++        for (byte x : b) sb.append(String.format(Locale.US, "%02x", x));
++        return sb.toString();
++    }
++
++    public static Profile newProfile(Context context, String name) {
++        Profile p = new Profile();
++        p.id = newId();
++        p.name = name == null || name.trim().isEmpty() ? "Profil baru" : name.trim();
++        p.created = System.currentTimeMillis();
++        p.seed = newSeed();
++        List<Preset> matching = matchingPresets(context);
++        if (!matching.isEmpty()) p.presetId = matching.get(0).id;
++        return p;
++    }
++
++    public static String activeId(Context context) {
++        if (sActiveId != null) return sActiveId;
++        String id = readFile(new File(dir(context), "active.txt")).trim();
++        if (!isValidId(id)) {
++            List<Profile> list = load(context);
++            id = list.get(0).id;
++            setActiveId(context, id);
++        }
++        sActiveId = id;
++        return id;
++    }
++
++    public static void setActiveId(Context context, String id) {
++        if (!isValidId(id)) return;
++        sActiveId = id;
++        sActiveProfile = null;
++        writeFile(new File(dir(context), "active.txt"), id);
++    }
++
++    public static synchronized Profile activeProfile(Context context) {
++        if (sActiveProfile != null) return sActiveProfile;
++        String id = activeId(context);
++        for (Profile p : load(context)) {
++            if (p.id.equals(id)) {
++                sActiveProfile = p;
++                return p;
++            }
++        }
++        List<Profile> list = load(context);
++        sActiveProfile = list.get(0);
++        setActiveId(context, sActiveProfile.id);
++        return sActiveProfile;
++    }
++
++    /** Presets whose cluster matches this host. The host-derived
++     *  preset always matches; database rows match on resolution. */
++    public static List<Preset> matchingPresets(Context context) {
++        DisplayMetrics dm = context.getResources().getDisplayMetrics();
++        int w = Math.min(dm.widthPixels, dm.heightPixels);
++        int h = Math.max(dm.widthPixels, dm.heightPixels);
++        List<Preset> out = new ArrayList<>();
++        out.add(hostPreset(context));
++        for (Preset p : PRESETS) {
++            int pw = Math.min(p.width, p.height);
++            int ph = Math.max(p.width, p.height);
++            if (pw == w && ph == h) out.add(p);
++        }
++        return out;
++    }
++
++    public static Preset hostPreset(Context context) {
++        DisplayMetrics dm = context.getResources().getDisplayMetrics();
++        int ramGb = 8;
++        try {
++            ActivityManager am =
++                    (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
++            if (am != null) {
++                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
++                am.getMemoryInfo(mi);
++                ramGb = (int) Math.max(2, Math.min(8, Math.round(mi.totalMem / 1073741824.0)));
++            }
++        } catch (Exception ignored) {
++        }
++        return new Preset("host", Build.MANUFACTURER + " " + Build.MODEL + " (HP ini)",
++                Build.MANUFACTURER, Build.MODEL, dm.widthPixels, dm.heightPixels,
++                dm.densityDpi, "", Runtime.getRuntime().availableProcessors(), ramGb);
++    }
++
++    public static Preset presetById(Context context, String id) {
++        for (Preset p : matchingPresets(context)) {
++            if (p.id.equals(id)) return p;
++        }
++        return hostPreset(context);
++    }
++
++    public static boolean presetMatchesHost(Context context, Profile profile) {
++        for (Preset p : matchingPresets(context)) {
++            if (p.id.equals(profile.presetId)) return true;
++        }
++        return false;
++    }
++
++    /** Wrap the base context so default SharedPreferences are per
++     *  profile. Application.getSharedPreferences delegates to the base
++     *  context, and PreferenceManager.getDefaultSharedPreferences goes
++     *  through it, so renaming here isolates Chrome's app prefs. */
++    public static Context wrapContext(Context base) {
++        try {
++            final String suffix = "_" + activeId(base);
++            return new ContextWrapper(base) {
++                @Override
++                public SharedPreferences getSharedPreferences(String name, int mode) {
++                    return super.getSharedPreferences(name + suffix, mode);
++                }
++
++                @Override
++                public boolean deleteSharedPreferences(String name) {
++                    return super.deleteSharedPreferences(name + suffix);
++                }
++            };
++        } catch (Exception e) {
++            return base;
++        }
++    }
++
++    /** Called in attachBaseContext after command line init, browser
++     *  process only. Installs per-profile data/cache dirs, writes the
++     *  persona file, and applies only official switches that are safe
++     *  in M1. Direct profiles get no proxy switch at all: Chromium
++     *  then uses the system network path, including an external VPN. */
++    public static void applyStartup(Context context) {
++        Profile profile = activeProfile(context);
++        PathUtils.setPrivateDataDirectorySuffix(
++                "lc_" + profile.id, "lc_cache_" + profile.id);
++        writePersona(context, profile);
++        try {
++            CommandLine cl = CommandLine.getInstance();
++            if (profile.language != null && !profile.language.isEmpty()) {
++                cl.appendSwitchWithValue("lang", profile.language);
++            }
++            Preset preset = presetById(context, profile.presetId);
++            if (!"host".equals(preset.id)) {
++                cl.appendSwitchWithValue("user-agent", preset.userAgent());
++            }
++            if (profile.hasProxy()) {
++                String value = profile.proxyType + "://";
++                if (!profile.proxyUser.isEmpty()) {
++                    value += profile.proxyUser + "@";
++                }
++                value += profile.proxyHost + ":" + profile.proxyPort;
++                cl.appendSwitchWithValue("proxy-server", value);
++            }
++            // Direct: deliberately no --proxy-server and no
++            // --no-proxy-server, so system VPN routing is untouched.
++        } catch (Exception ignored) {
++            // Switch failure must not block browser startup.
++        }
++    }
++
++    private static void writePersona(Context context, Profile profile) {
++        try {
++            Preset preset = presetById(context, profile.presetId);
++            JSONObject persona = new JSONObject();
++            persona.put("version", 1);
++            persona.put("seed", profile.seed);
++            JSONObject device = new JSONObject();
++            device.put("manufacturer", preset.manufacturer);
++            device.put("model", preset.model);
++            device.put("androidVersion", Build.VERSION.RELEASE);
++            device.put("chromeVersion", "159.0.8154.112");
++            device.put("hardwareConcurrency", preset.cores);
++            device.put("deviceMemoryGb", preset.deviceMemoryGb);
++            JSONObject screen = new JSONObject();
++            screen.put("width", preset.width);
++            screen.put("height", preset.height);
++            screen.put("devicePixelRatio",
++                    Math.round(preset.densityDpi / 160.0 * 100.0) / 100.0);
++            device.put("screen", screen);
++            if (!preset.gpu.isEmpty()) {
++                JSONObject gpu = new JSONObject();
++                gpu.put("webglVendor", "Qualcomm");
++                gpu.put("webglRenderer", preset.gpu);
++                device.put("gpu", gpu);
++            }
++            persona.put("device", device);
++            JSONObject locale = new JSONObject();
++            locale.put("language", profile.language);
++            locale.put("timezone", profile.timezone);
++            persona.put("locale", locale);
++            if (profile.hasProxy()) {
++                JSONObject proxy = new JSONObject();
++                proxy.put("scheme", profile.proxyType);
++                proxy.put("host", profile.proxyHost);
++                proxy.put("port", profile.proxyPort);
++                if (!profile.proxyUser.isEmpty()) {
++                    proxy.put("username", profile.proxyUser);
++                }
++                persona.put("proxy", proxy);
++            }
++            File f = new File(new File(dir(context), "profiles/" + profile.id),
++                    "persona.json");
++            writeFile(f, persona.toString(2));
++        } catch (Exception ignored) {
++        }
++    }
++
++    public static File profileDataDir(Context context, String id) {
++        // Context.getDir("lc_<id>") == app_lc_<id> under the app data dir.
++        return new File(context.getFilesDir().getParentFile(), "app_lc_" + id);
++    }
++
++    public static void deleteProfileData(Context context, String id) {
++        deleteRecursive(profileDataDir(context, id));
++        deleteRecursive(new File(context.getCacheDir(), "lc_cache_" + id));
++        deleteRecursive(new File(dir(context), "profiles/" + id));
++        // Direct file delete: the wrapped context would append the
++        // active profile's suffix, which is not the deleted profile.
++        File prefs = new File(context.getFilesDir().getParentFile(),
++                "shared_prefs/" + context.getPackageName()
++                        + "_preferences_" + id + ".xml");
++        //noinspection ResultOfMethodCallIgnored
++        prefs.delete();
++    }
++
++    public static void copyProfileData(Context context, String fromId, String toId) {
++        copyRecursive(profileDataDir(context, fromId), profileDataDir(context, toId));
++    }
++
++    private static void deleteRecursive(File f) {
++        if (f == null || !f.exists()) return;
++        File[] children = f.listFiles();
++        if (children != null) {
++            for (File c : children) deleteRecursive(c);
++        }
++        //noinspection ResultOfMethodCallIgnored
++        f.delete();
++    }
++
++    private static void copyRecursive(File src, File dst) {
++        if (src == null || !src.exists()) return;
++        if (src.isDirectory()) {
++            //noinspection ResultOfMethodCallIgnored
++            dst.mkdirs();
++            File[] children = src.listFiles();
++            if (children != null) {
++                for (File c : children) {
++                    copyRecursive(c, new File(dst, c.getName()));
++                }
++            }
++            return;
++        }
++        try (FileInputStream in = new FileInputStream(src);
++                FileOutputStream out = new FileOutputStream(dst)) {
++            byte[] buf = new byte[65536];
++            int n;
++            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
++        } catch (Exception ignored) {
++        }
++    }
++}
