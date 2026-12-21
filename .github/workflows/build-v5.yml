@@ -20,7 +20,16 @@ name: build-apk-v5-buildbuddy
 # remote, run gagal cepat dan ketahuan, bukan diam-diam lokal.
 #
 # Secret yang wajib ada di repo: BUILDBUDDY_API_KEY.
-# Belum di-commit, belum dijalankan. Lihat V5-BUILDBUDDY.md.
+# Lihat V5-BUILDBUDDY.md.
+#
+# Smoke (target base, strict remote) lolos 21 Des 2026, tapi full
+# pertama gagal 50 detik: BuildBuddy menolak action yang
+# working_directory-nya "out/x" (hasil canonicalize_dir Siso dari
+# out/Default) tidak ada di input tree, yaitu action yang tidak
+# punya input di bawah build dir. Siso tidak fallback ke lokal
+# untuk error FailedPrecondition. Fix-nya langkah "Patch Siso
+# config" di bawah: ./args.gn ditambahkan sebagai input semua
+# rule, jadi out/x selalu ada di input tree tiap action remote.
 
 on:
   workflow_dispatch:
@@ -192,11 +201,64 @@ jobs:
           }
           echo "backend.star ada, .sisoenv menunjuk BuildBuddy."
 
+      - name: Patch Siso config agar working dir ada di input tree
+        run: |
+          cd ~/chromium-build/src
+          # BuildBuddy memvalidasi REAPI: working_directory harus
+          # direktori yang ada di input tree. Siso mengkanonikkan
+          # build dir out/Default menjadi "out/x" di action remote,
+          # dan action yang inputnya tidak ada yang di bawah build
+          # dir (mis. compile dari source saja) tidak punya out/x
+          # di tree-nya, jadi ditolak FailedPrecondition dan Siso
+          # tidak fallback ke lokal untuk error itu.
+          # Fix: tambahkan ./args.gn (relatif folder ninja, jadi
+          # out/Default/args.gn, terkanonik menjadi out/x/args.gn)
+          # sebagai input semua rule Siso. Isi args.gn stabil selama
+          # GN_ARGS tidak berubah, jadi remote cache tetap kena.
+          python3 - <<'PY'
+          import pathlib, sys
+          p = pathlib.Path("build/config/siso/main.star")
+          s = p.read_text()
+          if "__ensure_workdir_in_input_tree" in s:
+              print("Patch sudah ada, lewati.")
+              sys.exit(0)
+          func = '''
+          def __ensure_workdir_in_input_tree(ctx, step_config):
+              # Ditambahkan workflow v5: BuildBuddy menolak action
+              # remote yang working_directory-nya (out/x) tidak ada
+              # di input tree. ./args.gn sebagai input semua rule
+              # memastikan direktori itu selalu ada di tree.
+              for rule in step_config["rules"]:
+                  inputs = rule.get("inputs", [])
+                  if "./args.gn" not in inputs:
+                      inputs.append("./args.gn")
+                      rule["inputs"] = inputs
+              return step_config
+
+          '''
+          anchor_def = "def __disable_remote(ctx, step_config):"
+          anchor_call = "    step_config = __setup_python(ctx, step_config)\n"
+          if anchor_def not in s or anchor_call not in s:
+              sys.exit("Anchor patch tidak ditemukan di main.star, "
+                       "konfigurasi Siso Chromium berubah. Berhenti.")
+          s = s.replace(anchor_def, func + anchor_def, 1)
+          s = s.replace(anchor_call,
+                        anchor_call +
+                        "    step_config = __ensure_workdir_in_input_tree(ctx, step_config)\n",
+                        1)
+          p.write_text(s)
+          print("Patch main.star terpasang.")
+          PY
+          grep -n "__ensure_workdir_in_input_tree" build/config/siso/main.star
+
       - name: GN gen
         run: |
           export PATH="$HOME/chromium-build/depot_tools:$PATH"
           cd ~/chromium-build/src
           gn gen out/Default --args="$GN_ARGS"
+          # args.gn wajib ada: file ini input tambahan semua rule
+          # Siso dari patch di atas.
+          test -f out/Default/args.gn
 
       - name: Smoke test remote execution (target base, strict remote)
         if: inputs.mode == 'smoke'
