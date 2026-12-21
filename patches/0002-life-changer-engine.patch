@@ -520,7 +520,7 @@ index a333624..3cab08e 100644
 +      languages_.clear();
 +      languages_.push_back(language);
 +      if (language.length() > 2) {
-+        languages_.push_back(language.Left(2));
++        languages_.push_back(language.substr(0, 2));
 +      }
 +      if (language != "en-US") {
 +        languages_.push_back("en-US");
@@ -907,9 +907,12 @@ diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b
 index 8f1c028..75128d5 100644
 --- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
 +++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
-@@ -33,6 +33,7 @@
+@@ -33,6 +33,10 @@
  #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
  
++#include <cstdint>
++#include <vector>
++
  #include "base/compiler_specific.h"
 +#include "base/lc_persona.h"
  #include "base/logging.h"

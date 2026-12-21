@@ -3024,7 +3024,7 @@ index 5683a13..9798a06 100644
  #include "mojo/public/cpp/bindings/self_owned_receiver.h"
  #include "pdf/buildflags.h"
  #include "printing/buildflags/buildflags.h"
-@@ -357,6 +366,238 @@ GetTestingCloudPolicyManagerFactory() {
+@@ -357,6 +366,239 @@ GetTestingCloudPolicyManagerFactory() {
  }
  #endif
  
@@ -3171,7 +3171,8 @@ index 5683a13..9798a06 100644
 +    base::ReadFileToStringWithMaxSize(pending, &contents, 4 << 20);
 +  }
 +  if (!contents.empty()) {
-+    std::optional<base::Value> parsed = base::JSONReader::Read(contents);
++    std::optional<base::Value> parsed =
++        base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
 +    if (parsed && parsed->is_dict()) {
 +      const base::DictValue& root = parsed->GetDict();
 +      std::string sha = LcJsonString(root, "sha256");
@@ -3263,7 +3264,7 @@ index 5683a13..9798a06 100644
  }  // namespace
  
  // static
-@@ -859,6 +1100,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+@@ -859,6 +1101,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
    auto* db_provider = GetDefaultStoragePartition()->GetProtoDatabaseProvider();
    key_->SetProtoDatabaseProvider(db_provider);
  

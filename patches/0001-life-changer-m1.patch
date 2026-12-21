@@ -1691,11 +1691,11 @@ index 19c3b81..55f9c53 100644
  import org.chromium.build.annotations.Nullable;
  import org.chromium.chrome.browser.crash.ApplicationStatusTracker;
  import org.chromium.chrome.browser.flags.ChromeFeatureList;
-+import org.chromium.chrome.browser.lifechanger.LcProfiles;
  import org.chromium.chrome.browser.language.AppLocaleUtils;
  import org.chromium.chrome.browser.language.GlobalAppLocaleController;
++import org.chromium.chrome.browser.lifechanger.LcProfiles;
  import org.chromium.chrome.browser.metrics.UmaUtils;
-@@ -129,6 +130,31 @@ public class SplitCompatApplication extends Application {
+@@ -129,6 +130,33 @@ public class SplitCompatApplication extends Application {
          super.startActivity(intent, options);
      }
  
@@ -1709,8 +1709,9 @@ index 19c3b81..55f9c53 100644
 +    @Override
 +    public SharedPreferences getSharedPreferences(String name, int mode) {
 +        if (isBrowserProcess()) {
++            String renamed = LcProfiles.prefsName(this, name);
 +            return super.getSharedPreferences(
-+                    LcProfiles.prefsName(this, name), mode);
++                    renamed != null ? renamed : name, mode);
 +        }
 +        return super.getSharedPreferences(name, mode);
 +    }
@@ -1718,8 +1719,9 @@ index 19c3b81..55f9c53 100644
 +    @Override
 +    public boolean deleteSharedPreferences(String name) {
 +        if (isBrowserProcess()) {
++            String renamed = LcProfiles.prefsName(this, name);
 +            return super.deleteSharedPreferences(
-+                    LcProfiles.prefsName(this, name));
++                    renamed != null ? renamed : name);
 +        }
 +        return super.deleteSharedPreferences(name);
 +    }
@@ -1727,7 +1729,7 @@ index 19c3b81..55f9c53 100644
      // Called by the framework for ALL processes. Runs before ContentProviders are created.
      // Quirk: context.getApplicationContext() returns null during this method.
      @Override
-@@ -151,6 +177,11 @@ public class SplitCompatApplication extends Application {
+@@ -151,6 +179,11 @@ public class SplitCompatApplication extends Application {
              }
          }
  
@@ -1739,7 +1741,7 @@ index 19c3b81..55f9c53 100644
          super.attachBaseContext(context);
          // Perform initialization of globals common to all processes.
          ContextUtils.initApplicationContext(this);
-@@ -224,7 +255,9 @@ public class SplitCompatApplication extends Application {
+@@ -224,7 +257,9 @@ public class SplitCompatApplication extends Application {
              // (see ChildProcessService.java).
              CommandLineInitUtil.initCommandLine(
                      COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
