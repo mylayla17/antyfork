@@ -1,0 +1,253 @@
+name: build-apk-v5-buildbuddy
+
+# v5: satu runner GitHub Actions jadi pengendali, compile dikirim
+# Siso ke remote execution BuildBuddy (remote.buildbuddy.io:443).
+# Tidak ada shard, tidak ada sccache, tidak ada cache Actions.
+#
+# Pola dipelajari dari repo publik MrAdhit/mowser (tanpa file
+# LICENSE, jadi tidak ada kode yang disalin; workflow ini ditulis
+# sendiri): backend.star memakai platform properties Chromium
+# (google.star) tanpa label pool Google, credential helper
+# mengirim header x-buildbuddy-api-key, dan GN arg
+# clang_diagnostic_dir diarahkan ke dalam folder build karena
+# BuildBuddy menolak output di luar folder build.
+#
+# Risiko utama yang diuji mode smoke: paket Personal gratis
+# BuildBuddy (80 core, 100 GB cache transfer) mungkin tidak
+# mengizinkan custom docker image, padahal worker Chromium
+# butuh image dari google.star. Smoke = target kecil "base"
+# dengan --strict_remote, jadi kalau action tidak bisa jalan
+# remote, run gagal cepat dan ketahuan, bukan diam-diam lokal.
+#
+# Secret yang wajib ada di repo: BUILDBUDDY_API_KEY.
+# Belum di-commit, belum dijalankan. Lihat V5-BUILDBUDDY.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke = preflight target base strict-remote, full = chrome_public_apk"
+        required: true
+        type: choice
+        options:
+          - smoke
+          - full
+        default: smoke
+
+env:
+  CHROMIUM_VERSION: "159.0.8154.112"
+  # Secret hanya dibaca credential helper lewat environment.
+  # Jangan pernah dicetak ke log.
+  BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+  GN_ARGS: |
+    target_os = "android"
+    target_cpu = "arm64"
+    is_debug = false
+    is_official_build = false
+    is_component_build = false
+    dcheck_always_on = false
+    symbol_level = 0
+    blink_symbol_level = 0
+    v8_symbol_level = 0
+    use_official_google_api_keys = false
+    proprietary_codecs = true
+    ffmpeg_branding = "Chrome"
+    use_siso = true
+    use_remoteexec = true
+    use_reclient = false
+    clang_diagnostic_dir = "clang-crashreports"
+    use_clang_modules = false
+    clang_use_chrome_plugins = false
+    concurrent_links = 1
+    android_static_analysis = "off"
+    treat_warnings_as_errors = false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Catat waktu mulai job
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Cek secret BuildBuddy ada
+        run: |
+          if [ -z "$BUILDBUDDY_API_KEY" ]; then
+            echo "::error::Secret BUILDBUDDY_API_KEY belum dipasang di repo."
+            echo "Settings -> Secrets and variables -> Actions -> New repository secret."
+            exit 1
+          fi
+          echo "Secret BUILDBUDDY_API_KEY terpasang (isi tidak dicetak)."
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /opt/ghc /usr/local/share/boost /usr/local/share/powershell \
+            /usr/share/swift /usr/local/.rustup /usr/share/miniconda \
+            /opt/microsoft /opt/google/chrome /usr/lib/firefox \
+            /usr/local/aws-cli /opt/az /usr/share/az_* || true
+          sudo docker image prune --all --force || true
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
+          sudo apt-get clean || true
+          df -h
+
+      - name: Tulis konfigurasi Siso untuk BuildBuddy
+        run: |
+          mkdir -p ~/chromium-build/siso-config
+          cat > ~/chromium-build/siso-config/backend.star <<'STAR'
+          # -*- bazel-starlark -*-
+          """Backend Siso untuk BuildBuddy.
+
+          File ini disalin hook Chromium ke
+          src/build/config/siso/backend_config/backend.star, jadi
+          load("./google.star") menunjuk konfigurasi bawaan Chromium.
+          Platform properties-nya dipakai apa adanya (termasuk
+          container-image worker Chromium), hanya label pool Google
+          (kunci berawalan "label:") yang dibuang karena BuildBuddy
+          tidak mengenal pool itu.
+          """
+
+          load("@builtin//struct.star", "module")
+          load("./google.star", google = "backend")
+
+          def _platform_properties(ctx):
+              result = {}
+              for name, properties in google.platform_properties(ctx).items():
+                  result[name] = {
+                      key: value
+                      for key, value in properties.items()
+                      if not key.startswith("label:")
+                  }
+              return result
+
+          backend = module(
+              "backend",
+              platform_properties = _platform_properties,
+          )
+          STAR
+          cat > ~/chromium-build/siso-config/credential-helper.sh <<'HELPER'
+          #!/usr/bin/env bash
+          # Credential helper spesifikasi Bazel: Siso mengirim request
+          # JSON di stdin, helper membalas header auth di stdout.
+          # API key dibaca dari environment, tidak ditulis ke file.
+          set -euo pipefail
+          cat > /dev/null
+          python3 -c 'import json, os; print(json.dumps({"headers": {"x-buildbuddy-api-key": [os.environ["BUILDBUDDY_API_KEY"]]}}))'
+          HELPER
+          chmod +x ~/chromium-build/siso-config/credential-helper.sh
+          ls -l ~/chromium-build/siso-config/
+
+      - name: Checkout Chromium
+        run: |
+          mkdir -p ~/chromium-build && cd ~/chromium-build
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          # .gclient ditulis sendiri supaya custom_vars REAPI sudah
+          # ada sebelum sync pertama; hook configure_siso membaca
+          # custom_vars ini dan menghasilkan .sisoenv + backend.star.
+          cat > .gclient <<EOF
+          solutions = [
+            {
+              "name": "src",
+              "url": "https://chromium.googlesource.com/chromium/src.git",
+              "managed": False,
+              "custom_deps": {},
+              "custom_vars": {
+                "reapi_address": "remote.buildbuddy.io:443",
+                "reapi_instance": "default",
+                "reapi_backend_config_path": "$HOME/chromium-build/siso-config/backend.star",
+                "reapi_credential_helper": "$HOME/chromium-build/siso-config/credential-helper.sh",
+              },
+            },
+          ]
+          target_os = ["android"]
+          EOF
+          for i in 1 2 3; do
+            if gclient sync --revision "src@refs/tags/$CHROMIUM_VERSION" \
+                 --no-history --nohooks -D --jobs 8; then break; fi
+            echo "gclient sync gagal, percobaan $i dari 3"
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            sleep 30
+          done
+          cd src
+          build/install-build-deps.sh --android --no-prompt --no-syms
+          gclient runhooks
+          df -h
+
+      - name: Verifikasi konfigurasi Siso hasil hook
+        run: |
+          cd ~/chromium-build/src
+          echo "--- build/config/siso/.sisoenv"
+          cat build/config/siso/.sisoenv
+          grep -q "remote.buildbuddy.io" build/config/siso/.sisoenv || {
+            echo "::error::.sisoenv tidak menunjuk remote.buildbuddy.io"
+            exit 1
+          }
+          test -f build/config/siso/backend_config/backend.star || {
+            echo "::error::backend.star tidak tersalin hook"
+            exit 1
+          }
+          echo "backend.star ada, .sisoenv menunjuk BuildBuddy."
+
+      - name: GN gen
+        run: |
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          cd ~/chromium-build/src
+          gn gen out/Default --args="$GN_ARGS"
+
+      - name: Smoke test remote execution (target base, strict remote)
+        if: inputs.mode == 'smoke'
+        run: |
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          cd ~/chromium-build/src
+          # --strict_remote: step yang dikonfigurasi remote tidak
+          # boleh jatuh ke lokal. Kalau paket gratis menolak custom
+          # image atau auth gagal, langkah ini gagal di sini.
+          # -j 80 = batas core paket Personal BuildBuddy.
+          timeout 60m autoninja -j 80 -C out/Default --strict_remote base
+          echo "SMOKE LOLOS: action compile jalan di BuildBuddy."
+
+      - name: Build APK (full)
+        if: inputs.mode == 'full'
+        run: |
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          cd ~/chromium-build/src
+          NOW=$(date +%s)
+          # Batas compile 280 menit dari awal job, sisanya untuk
+          # linking lokal, packaging, dan upload sebelum 350.
+          DEADLINE=$((JOB_START + 280*60))
+          BUDGET=$((DEADLINE - NOW))
+          echo "Sisa budget build: $((BUDGET/60)) menit"
+          if [ "$BUDGET" -lt 1800 ]; then
+            echo "Budget kurang dari 30 menit, checkout terlalu lama"
+            exit 1
+          fi
+          set +e
+          timeout "${BUDGET}s" autoninja -j 80 -C out/Default chrome_public_apk
+          CODE=$?
+          set -e
+          df -h
+          if [ "$CODE" -eq 124 ]; then
+            echo "Batas 280 menit tercapai. Hasil compile tersimpan di"
+            echo "remote cache BuildBuddy; jalankan full lagi, action"
+            echo "yang sudah selesai diambil dari cache."
+            exit 0
+          fi
+          exit "$CODE"
+
+      - name: Report
+        if: always()
+        run: |
+          df -h
+          ls -lh ~/chromium-build/src/out/Default/apks/ 2>/dev/null || echo "APK belum jadi"
+
+      - name: Upload APK if finished
+        if: inputs.mode == 'full' && hashFiles('/home/runner/chromium-build/src/out/Default/apks/ChromePublic.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: antyfork-apk-v5
+          path: ~/chromium-build/src/out/Default/apks/ChromePublic.apk
+          retention-days: 7
