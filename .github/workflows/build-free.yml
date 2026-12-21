@@ -73,7 +73,6 @@ jobs:
           use_official_google_api_keys = false
           proprietary_codecs = true
           ffmpeg_branding = "Chrome"
-          use_jumbo_build = true
           cc_wrapper = "sccache"
           '
           ninja -C out/Default -t commands chrome_public_apk \
@@ -155,7 +154,6 @@ jobs:
           use_official_google_api_keys = false
           proprietary_codecs = true
           ffmpeg_branding = "Chrome"
-          use_jumbo_build = true
           cc_wrapper = "sccache"
           '
           NOW=$(date +%s)
