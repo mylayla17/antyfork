@@ -6,17 +6,24 @@ on:
       stage:
         description: "Stage number, start at 1, naikkan tiap run"
         required: true
-        default: "1"
+        default: "2"
+      shards:
+        description: "Jumlah shard paralel"
+        required: true
+        default: "6"
 
 env:
   CHROMIUM_VERSION: "159.0.8154.112"
-  SCCACHE_DIR: /home/runner/.cache/sccache
-  SCCACHE_CACHE_SIZE: "8G"
+  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  build:
+  shard:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - name: Catat waktu mulai job
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -36,30 +43,15 @@ jobs:
           sudo apt-get clean || true
           df -h
 
-      - name: Install sccache
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq sccache
-          sccache --version
-
-      - name: Restore sccache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/sccache
-          key: sccache-${{ env.CHROMIUM_VERSION }}-${{ github.run_id }}
-          restore-keys: |
-            sccache-${{ env.CHROMIUM_VERSION }}-
+      - name: Setup sccache (GitHub Actions cache backend)
+        uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Checkout Chromium
         run: |
           mkdir -p ~/chromium-build && cd ~/chromium-build
-          if [ ! -d depot_tools ]; then
-            git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
-          fi
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
           export PATH="$HOME/chromium-build/depot_tools:$PATH"
-          if [ ! -d src ]; then
-            fetch --nohooks --no-history android
-          fi
+          fetch --nohooks --no-history android
           cd src
           git fetch --depth 1 origin "refs/tags/$CHROMIUM_VERSION:refs/tags/$CHROMIUM_VERSION"
           git checkout "refs/tags/$CHROMIUM_VERSION"
@@ -68,7 +60,7 @@ jobs:
           gclient runhooks
           df -h
 
-      - name: Compile sampai batas aman job
+      - name: Compile shard ${{ matrix.shard }}
         run: |
           export PATH="$HOME/chromium-build/depot_tools:$PATH"
           cd ~/chromium-build/src
@@ -81,8 +73,15 @@ jobs:
           use_official_google_api_keys = false
           proprietary_codecs = true
           ffmpeg_branding = "Chrome"
+          use_jumbo_build = true
           cc_wrapper = "sccache"
           '
+          ninja -C out/Default -t commands chrome_public_apk \
+            | grep -oE '[^[:space:]]+\.o' | sort -u > /tmp/all-objects.txt
+          TOTAL=$(wc -l < /tmp/all-objects.txt)
+          awk -v s=${{ matrix.shard }} -v n=${{ inputs.shards }} \
+            'NR % n == s' /tmp/all-objects.txt > /tmp/my-objects.txt
+          echo "Total object: $TOTAL, shard ini: $(wc -l < /tmp/my-objects.txt)"
           NOW=$(date +%s)
           DEADLINE=$((JOB_START + 315*60))
           BUDGET=$((DEADLINE - NOW))
@@ -92,32 +91,92 @@ jobs:
             exit 1
           fi
           set +e
+          timeout "${BUDGET}s" xargs -a /tmp/my-objects.txt \
+            autoninja -C out/Default
+          CODE=$?
+          set -e
+          sccache --show-stats || true
+          if [ "$CODE" -eq 124 ]; then
+            echo "Batas stage tercapai, progres tersimpan di sccache bersama."
+            exit 0
+          fi
+          exit "$CODE"
+
+  final:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Catat waktu mulai job
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /opt/ghc /usr/local/share/boost /usr/local/share/powershell \
+            /usr/share/swift /usr/local/.rustup /usr/share/miniconda \
+            /opt/microsoft /opt/google/chrome /usr/lib/firefox \
+            /usr/local/aws-cli /opt/az /usr/share/az_* || true
+          sudo docker image prune --all --force || true
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
+          sudo apt-get clean || true
+          df -h
+
+      - name: Setup sccache (GitHub Actions cache backend)
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Checkout Chromium
+        run: |
+          mkdir -p ~/chromium-build && cd ~/chromium-build
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          fetch --nohooks --no-history android
+          cd src
+          git fetch --depth 1 origin "refs/tags/$CHROMIUM_VERSION:refs/tags/$CHROMIUM_VERSION"
+          git checkout "refs/tags/$CHROMIUM_VERSION"
+          gclient sync -D --nohooks --no-history
+          build/install-build-deps.sh --android --no-prompt --no-syms
+          gclient runhooks
+          df -h
+
+      - name: Build APK (object dari cache shard)
+        run: |
+          export PATH="$HOME/chromium-build/depot_tools:$PATH"
+          cd ~/chromium-build/src
+          gn gen out/Default --args='
+          target_os = "android"
+          target_cpu = "arm64"
+          is_debug = false
+          is_official_build = false
+          symbol_level = 0
+          use_official_google_api_keys = false
+          proprietary_codecs = true
+          ffmpeg_branding = "Chrome"
+          use_jumbo_build = true
+          cc_wrapper = "sccache"
+          '
+          NOW=$(date +%s)
+          DEADLINE=$((JOB_START + 315*60))
+          BUDGET=$((DEADLINE - NOW))
+          echo "Sisa budget compile: $((BUDGET/60)) menit"
+          set +e
           timeout "${BUDGET}s" autoninja -C out/Default chrome_public_apk
           CODE=$?
           set -e
           sccache --show-stats || true
           if [ "$CODE" -eq 124 ]; then
-            echo "Batas stage tercapai, progres tersimpan di sccache. Jalankan stage berikutnya."
+            echo "Batas stage tercapai. Jalankan stage berikutnya."
             exit 0
           fi
           exit "$CODE"
-
-      - name: Stop sccache server
-        if: always()
-        run: sccache --stop-server || true
-
-      - name: Save sccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/sccache
-          key: sccache-${{ env.CHROMIUM_VERSION }}-${{ github.run_id }}
 
       - name: Report
         if: always()
         run: |
           df -h
-          du -sh ~/.cache/sccache 2>/dev/null || true
           ls -lh ~/chromium-build/src/out/Default/apks/ 2>/dev/null || echo "APK belum jadi, jalankan stage berikutnya"
 
       - name: Upload APK if finished
