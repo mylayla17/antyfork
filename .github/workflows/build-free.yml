@@ -1,20 +1,54 @@
 name: build-apk-free
 
+# v4: 12 shard paralel, TANPA artifact per shard dan TANPA sccache
+# backend GitHub Actions cache per-entry.
+#
+# Kenapa bukan artifact per shard (rekomendasi v3-audit dibatalkan):
+# kuota artifact GitHub Free cuma 500 MB per akun dan repo publik
+# tidak dikecualikan. Tar object 12 shard pasti lewat kuota itu,
+# upload akan gagal "Artifact storage quota has been hit".
+#
+# Kenapa bukan sccache GHA backend: tiap hasil compile jadi satu
+# cache entry, kena rate limit 200 upload/menit/repo.
+#
+# v4: tiap shard pakai sccache disk lokal, lalu folder cache-nya
+# disimpan sebagai SATU entry actions/cache (12 entry total).
+# Job final restore 12 entry itu ke folder yang sama (file cache
+# sccache bernama hash, jadi merge aman), lalu build penuh:
+# compile kena cache hit, tinggal gen + linking + packaging.
+#
+# Risiko sisa: total cache repo 10 GB. Kalau total 12 shard lewat
+# 10 GB, entry paling lama di-evict sebelum final restore.
+# Ukuran per shard dicetak di log (du -sh) biar ketahuan di run
+# pertama. Belum di-commit, belum dijalankan.
+
 on:
   workflow_dispatch:
     inputs:
       stage:
         description: "Stage number, start at 1, naikkan tiap run"
         required: true
-        default: "2"
-      shards:
-        description: "Jumlah shard paralel"
-        required: true
-        default: "6"
+        default: "3"
 
 env:
   CHROMIUM_VERSION: "159.0.8154.112"
-  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_GHA_ENABLED: "false"
+  SCCACHE_DIR: /tmp/sccache-cache
+  SCCACHE_CACHE_SIZE: 20G
+  GN_ARGS: |
+    target_os = "android"
+    target_cpu = "arm64"
+    is_debug = false
+    is_official_build = false
+    symbol_level = 0
+    use_official_google_api_keys = false
+    proprietary_codecs = true
+    ffmpeg_branding = "Chrome"
+    cc_wrapper = "sccache"
+    use_clang_modules = false
+    clang_use_chrome_plugins = false
+    concurrent_links = 1
+    use_remoteexec = false
 
 jobs:
   shard:
@@ -23,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - name: Catat waktu mulai job
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -43,8 +77,22 @@ jobs:
           sudo apt-get clean || true
           df -h
 
-      - name: Setup sccache (GitHub Actions cache backend)
+      - name: Setup sccache (disk lokal, bukan GHA backend)
         uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Smoke test sccache disk
+        run: |
+          mkdir -p "$SCCACHE_DIR"
+          echo 'int main(void){return 0;}' > /tmp/smoke.c
+          sccache gcc -c /tmp/smoke.c -o /tmp/smoke1.o
+          sccache gcc -c /tmp/smoke.c -o /tmp/smoke2.o
+          sccache --show-stats
+          HITS=$(sccache --show-stats | awk '/^Cache hits /{print $3}')
+          echo "Smoke cache hits: $HITS"
+          if [ -z "$HITS" ] || [ "$HITS" -lt 1 ]; then
+            echo "sccache disk tidak menyimpan, berhenti sebelum buang waktu compile"
+            exit 1
+          fi
 
       - name: Checkout Chromium
         run: |
@@ -55,7 +103,12 @@ jobs:
           cd src
           git fetch --depth 1 origin "refs/tags/$CHROMIUM_VERSION:refs/tags/$CHROMIUM_VERSION"
           git checkout "refs/tags/$CHROMIUM_VERSION"
-          gclient sync -D --nohooks --no-history
+          for i in 1 2 3; do
+            if gclient sync -D --nohooks --no-history; then break; fi
+            echo "gclient sync gagal, percobaan $i dari 3"
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            sleep 30
+          done
           build/install-build-deps.sh --android --no-prompt --no-syms
           gclient runhooks
           df -h
@@ -64,25 +117,22 @@ jobs:
         run: |
           export PATH="$HOME/chromium-build/depot_tools:$PATH"
           cd ~/chromium-build/src
-          gn gen out/Default --args='
-          target_os = "android"
-          target_cpu = "arm64"
-          is_debug = false
-          is_official_build = false
-          symbol_level = 0
-          use_official_google_api_keys = false
-          proprietary_codecs = true
-          ffmpeg_branding = "Chrome"
-          cc_wrapper = "sccache"
-          '
+          gn gen out/Default --args="$GN_ARGS"
+          # Object yang dibutuhkan chrome_public_apk, disaring hanya
+          # yang benar-benar target ninja (grep commands saja bisa
+          # memuat token .o bukan target, penyebab exit 123 di v3).
           ninja -C out/Default -t commands chrome_public_apk \
-            | grep -oE '[^[:space:]]+\.o' | sort -u > /tmp/all-objects.txt
+            | grep -oE '[^[:space:]]+\.o' | sort -u > /tmp/cmd-objects.txt
+          ninja -C out/Default -t targets all \
+            | cut -d: -f1 | grep '\.o$' | sort -u > /tmp/target-objects.txt
+          comm -12 /tmp/cmd-objects.txt /tmp/target-objects.txt > /tmp/all-objects.txt
           TOTAL=$(wc -l < /tmp/all-objects.txt)
-          awk -v s=${{ matrix.shard }} -v n=${{ inputs.shards }} \
+          awk -v s=${{ matrix.shard }} -v n=12 \
             'NR % n == s' /tmp/all-objects.txt > /tmp/my-objects.txt
           echo "Total object: $TOTAL, shard ini: $(wc -l < /tmp/my-objects.txt)"
           NOW=$(date +%s)
-          DEADLINE=$((JOB_START + 315*60))
+          # Sisakan 50 menit untuk simpan cache sebelum timeout 350.
+          DEADLINE=$((JOB_START + 300*60))
           BUDGET=$((DEADLINE - NOW))
           echo "Sisa budget compile: $((BUDGET/60)) menit"
           if [ "$BUDGET" -lt 600 ]; then
@@ -95,11 +145,20 @@ jobs:
           CODE=$?
           set -e
           sccache --show-stats || true
+          du -sh "$SCCACHE_DIR" || true
+          df -h
           if [ "$CODE" -eq 124 ]; then
-            echo "Batas stage tercapai, progres tersimpan di sccache bersama."
+            echo "Batas stage tercapai, progres tersimpan di cache shard ini."
             exit 0
           fi
           exit "$CODE"
+
+      - name: Simpan cache shard sebagai satu entry
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-${{ matrix.shard }}
 
   final:
     needs: shard
@@ -124,8 +183,89 @@ jobs:
           sudo apt-get clean || true
           df -h
 
-      - name: Setup sccache (GitHub Actions cache backend)
+      - name: Setup sccache (disk lokal, bukan GHA backend)
         uses: mozilla-actions/sccache-action@v0.0.9
+
+      # Restore 12 entry shard ke folder yang sama sebelum sccache
+      # pertama kali jalan. Path harus sama persis dengan path save,
+      # kalau beda versi cache-nya beda dan restore jadi miss.
+      - name: Restore cache shard 0
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-0
+      - name: Restore cache shard 1
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-1
+      - name: Restore cache shard 2
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-2
+      - name: Restore cache shard 3
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-3
+      - name: Restore cache shard 4
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-4
+      - name: Restore cache shard 5
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-5
+      - name: Restore cache shard 6
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-6
+      - name: Restore cache shard 7
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-7
+      - name: Restore cache shard 8
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-8
+      - name: Restore cache shard 9
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-9
+      - name: Restore cache shard 10
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-10
+      - name: Restore cache shard 11
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/sccache-cache
+          key: antyfork-v4-${{ github.run_id }}-shard-11
+
+      - name: Ukuran cache gabungan
+        run: |
+          du -sh "$SCCACHE_DIR" || echo "cache kosong, semua shard gagal simpan"
+          df -h
 
       - name: Checkout Chromium
         run: |
@@ -136,7 +276,12 @@ jobs:
           cd src
           git fetch --depth 1 origin "refs/tags/$CHROMIUM_VERSION:refs/tags/$CHROMIUM_VERSION"
           git checkout "refs/tags/$CHROMIUM_VERSION"
-          gclient sync -D --nohooks --no-history
+          for i in 1 2 3; do
+            if gclient sync -D --nohooks --no-history; then break; fi
+            echo "gclient sync gagal, percobaan $i dari 3"
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            sleep 30
+          done
           build/install-build-deps.sh --android --no-prompt --no-syms
           gclient runhooks
           df -h
@@ -145,26 +290,17 @@ jobs:
         run: |
           export PATH="$HOME/chromium-build/depot_tools:$PATH"
           cd ~/chromium-build/src
-          gn gen out/Default --args='
-          target_os = "android"
-          target_cpu = "arm64"
-          is_debug = false
-          is_official_build = false
-          symbol_level = 0
-          use_official_google_api_keys = false
-          proprietary_codecs = true
-          ffmpeg_branding = "Chrome"
-          cc_wrapper = "sccache"
-          '
+          gn gen out/Default --args="$GN_ARGS"
           NOW=$(date +%s)
-          DEADLINE=$((JOB_START + 315*60))
+          DEADLINE=$((JOB_START + 330*60))
           BUDGET=$((DEADLINE - NOW))
-          echo "Sisa budget compile: $((BUDGET/60)) menit"
+          echo "Sisa budget build: $((BUDGET/60)) menit"
           set +e
           timeout "${BUDGET}s" autoninja -C out/Default chrome_public_apk
           CODE=$?
           set -e
           sccache --show-stats || true
+          du -sh "$SCCACHE_DIR" || true
           if [ "$CODE" -eq 124 ]; then
             echo "Batas stage tercapai. Jalankan stage berikutnya."
             exit 0
@@ -183,3 +319,4 @@ jobs:
         with:
           name: antyfork-apk
           path: ~/chromium-build/src/out/Default/apks/ChromePublic.apk
+          retention-days: 7
