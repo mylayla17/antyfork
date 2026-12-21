@@ -90,7 +90,7 @@ jobs:
             exit 1
           fi
           set +e
-          timeout "${BUDGET}s" xargs -a /tmp/my-objects.txt \
+          timeout "${BUDGET}s" xargs -d '\n' -a /tmp/my-objects.txt \
             autoninja -C out/Default
           CODE=$?
           set -e
