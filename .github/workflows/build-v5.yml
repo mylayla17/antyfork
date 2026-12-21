@@ -20,6 +20,8 @@ name: build-apk-v5-buildbuddy
 # remote, run gagal cepat dan ketahuan, bukan diam-diam lokal.
 #
 # Secret yang wajib ada di repo: BUILDBUDDY_API_KEY.
+# Secret signing rilis (opsional, fallback debug): LC_KEYSTORE_B64,
+# LC_KEYSTORE_PASSWORD, LC_KEY_ALIAS, LC_KEY_PASSWORD.
 # Lihat V5-BUILDBUDDY.md.
 #
 # Smoke (target base, strict remote) lolos 21 Des 2026, tapi full
@@ -329,6 +331,78 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
           cp ~/chromium-build/src/out/Default/apks/ChromePublic.apk "$GITHUB_WORKSPACE/artifacts/LifeChanger.apk"
           ls -lh "$GITHUB_WORKSPACE/artifacts/"
+
+      - name: Sign APK (rilis bila secret lengkap, fallback debug)
+        if: inputs.mode == 'full'
+        env:
+          LC_KEYSTORE_B64: ${{ secrets.LC_KEYSTORE_B64 }}
+          LC_KEYSTORE_PASSWORD: ${{ secrets.LC_KEYSTORE_PASSWORD }}
+          LC_KEY_ALIAS: ${{ secrets.LC_KEY_ALIAS }}
+          LC_KEY_PASSWORD: ${{ secrets.LC_KEY_PASSWORD }}
+        run: |
+          # Signing rilis Life Changer. Secret dipasang sekali oleh
+          # user (lihat backups/SIGNING.md lokal): LC_KEYSTORE_B64,
+          # LC_KEYSTORE_PASSWORD, LC_KEY_ALIAS, LC_KEY_PASSWORD.
+          # - 4 secret lengkap  -> sign rilis + verify apksigner.
+          # - belum ada sama sekali -> APK debug bawaan tetap
+          #   diupload, build tidak gagal, ada peringatan di log.
+          # - sebagian saja -> GAGAL KERAS, supaya tidak diam-diam
+          #   merilis APK debug padahal maksudnya rilis.
+          # Nilai secret tidak pernah dicetak; password diteruskan
+          # ke apksigner lewat environment (env:), bukan argv.
+          COUNT=0
+          for v in "$LC_KEYSTORE_B64" "$LC_KEYSTORE_PASSWORD" \
+                   "$LC_KEY_ALIAS" "$LC_KEY_PASSWORD"; do
+            if [ -n "$v" ]; then COUNT=$((COUNT + 1)); fi
+          done
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::warning::Secret signing rilis belum dipasang;" \
+                 "APK memakai signing DEBUG bawaan Chromium."
+            exit 0
+          fi
+          if [ "$COUNT" -ne 4 ]; then
+            echo "::error::Secret signing hanya $COUNT dari 4." \
+                 "Pasang LC_KEYSTORE_B64, LC_KEYSTORE_PASSWORD," \
+                 "LC_KEY_ALIAS, LC_KEY_PASSWORD semuanya."
+            exit 1
+          fi
+          APK="$GITHUB_WORKSPACE/artifacts/LifeChanger.apk"
+          test -f "$APK"
+          KS="$RUNNER_TEMP/lc-release.keystore"
+          printf '%s' "$LC_KEYSTORE_B64" | base64 -d > "$KS"
+          chmod 600 "$KS"
+          test -s "$KS" || { echo "::error::Keystore kosong/rusak"; exit 1; }
+          # apksigner: SDK runner sudah dibersihkan step Free disk,
+          # jadi utamakan build-tools di dalam tree Chromium.
+          APKSIGNER=""
+          for cand in \
+            "$HOME"/chromium-build/src/third_party/android_sdk/public/build-tools/*/apksigner \
+            "${ANDROID_HOME:-/nonexistent}"/build-tools/*/apksigner \
+            "${ANDROID_SDK_ROOT:-/nonexistent}"/build-tools/*/apksigner; do
+            if [ -x "$cand" ]; then APKSIGNER="$cand"; fi
+          done
+          if [ -z "$APKSIGNER" ]; then
+            APKSIGNER="$(command -v apksigner || true)"
+          fi
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner tidak ditemukan di runner."
+            rm -f "$KS"
+            exit 1
+          fi
+          echo "apksigner: $APKSIGNER"
+          "$APKSIGNER" sign \
+            --ks "$KS" \
+            --ks-key-alias "$LC_KEY_ALIAS" \
+            --ks-pass env:LC_KEYSTORE_PASSWORD \
+            --key-pass env:LC_KEY_PASSWORD \
+            --out "$RUNNER_TEMP/LifeChanger-signed.apk" \
+            "$APK"
+          "$APKSIGNER" verify --verbose --print-certs \
+            "$RUNNER_TEMP/LifeChanger-signed.apk"
+          mv "$RUNNER_TEMP/LifeChanger-signed.apk" "$APK"
+          rm -f "$KS"
+          ls -lh "$APK"
+          echo "APK ditandatangani rilis dan terverifikasi."
 
       - name: Upload APK
         if: inputs.mode == 'full'
