@@ -70,12 +70,18 @@ env:
     concurrent_links = 1
     android_static_analysis = "off"
     treat_warnings_as_errors = false
+    chrome_public_manifest_package = "id.lifechanger.browser"
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
+      - name: Checkout patchset Life Changer
+        uses: actions/checkout@v4
+        with:
+          path: patchset
+
       - name: Catat waktu mulai job
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
@@ -201,6 +207,17 @@ jobs:
           }
           echo "backend.star ada, .sisoenv menunjuk BuildBuddy."
 
+      - name: Apply Life Changer patches
+        run: |
+          cd ~/chromium-build/src
+          while read -r patch; do
+            case "$patch" in ''|'#'*) continue;; esac
+            echo "Applying $patch"
+            git apply --check "$GITHUB_WORKSPACE/patchset/patches/$patch"
+            git apply "$GITHUB_WORKSPACE/patchset/patches/$patch"
+          done < "$GITHUB_WORKSPACE/patchset/patches/series"
+          git diff --stat
+
       - name: Patch Siso config agar working dir ada di input tree
         run: |
           cd ~/chromium-build/src
@@ -310,14 +327,14 @@ jobs:
         if: inputs.mode == 'full'
         run: |
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          cp ~/chromium-build/src/out/Default/apks/ChromePublic.apk "$GITHUB_WORKSPACE/artifacts/"
+          cp ~/chromium-build/src/out/Default/apks/ChromePublic.apk "$GITHUB_WORKSPACE/artifacts/LifeChanger.apk"
           ls -lh "$GITHUB_WORKSPACE/artifacts/"
 
       - name: Upload APK
         if: inputs.mode == 'full'
         uses: actions/upload-artifact@v4
         with:
-          name: antyfork-apk-v5
-          path: artifacts/ChromePublic.apk
+          name: lifechanger-apk
+          path: artifacts/LifeChanger.apk
           retention-days: 7
           if-no-files-found: error
