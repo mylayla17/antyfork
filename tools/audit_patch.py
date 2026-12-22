@@ -38,6 +38,8 @@ RULES = [
      'JSONReader::Read butuh argumen options di 159'),
     (r'\.Utf8\(\)\s*==|==\s*\w+\.Utf8\(\)',
      'perbandingan Utf8 cek tipe'),
+    (r'std::string\s*\([^)]*AsStringView\s*\(\s*\)',
+     'blink StringView tidak bisa jadi std::string (run #10), pakai AsString().Utf8()'),
 ]
 INCLUDE_NEEDS = [
     (r'std::vector', '<vector>'), (r'std::map', '<map>'),
