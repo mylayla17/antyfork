@@ -84,6 +84,28 @@ jobs:
         with:
           path: patchset
 
+      # Audit wajib (BUG-05), sebelum checkout Chromium/build yang
+      # mahal: gagal cepat di sini. Script audit harus ikut committed
+      # di repo, di tools/ sejajar patches/ (checkout ini menaruh root
+      # repo di patchset/), yaitu:
+      #   tools/audit_patch.py
+      #   tools/audit_java_ast.py
+      # Kalau belum committed, step ini GAGAL KERAS dengan pesan itu,
+      # bukan diam-diam melewati audit. Path diteruskan eksplisit
+      # sebagai argumen; script juga tidak lagi meng-hardcode path
+      # home//tmp dan exit nonzero kalau nol file diperiksa.
+      - name: Audit patch (wajib, sebelum build)
+        run: |
+          for f in tools/audit_patch.py tools/audit_java_ast.py; do
+            if [ ! -f "$GITHUB_WORKSPACE/patchset/$f" ]; then
+              echo "::error::Script audit $f tidak ada di repo."
+              echo "Commit $f ke root repo (sejajar patches/) lalu jalankan lagi."
+              exit 1
+            fi
+          done
+          python3 "$GITHUB_WORKSPACE/patchset/tools/audit_patch.py" \
+            "$GITHUB_WORKSPACE/patchset/patches"
+
       - name: Catat waktu mulai job
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
@@ -220,6 +242,20 @@ jobs:
           done < "$GITHUB_WORKSPACE/patchset/patches/series"
           git diff --stat
 
+      # Audit Java wajib (BUG-05), sesudah patch ter-apply (sumber
+      # Java Life Changer baru ada di tree Chromium) dan sebelum
+      # GN gen/build. javalang di-install ke folder temp runner dan
+      # diteruskan lewat PYTHONPATH; tidak ada path /tmp hardcoded.
+      # Script exit nonzero bila folder kosong/tidak ada atau ada
+      # temuan, jadi step ini tidak bisa lolos tanpa memeriksa.
+      - name: Audit Java AST (wajib, sebelum build)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check \
+            --target "$RUNNER_TEMP/lc-pylibs" "javalang==0.13.0"
+          PYTHONPATH="$RUNNER_TEMP/lc-pylibs" \
+            python3 "$GITHUB_WORKSPACE/patchset/tools/audit_java_ast.py" \
+            "$HOME/chromium-build/src/chrome/android/java/src/org/chromium/chrome/browser/lifechanger"
+
       - name: Patch Siso config agar working dir ada di input tree
         run: |
           cd ~/chromium-build/src
@@ -312,10 +348,18 @@ jobs:
           set -e
           df -h
           if [ "$CODE" -eq 124 ]; then
-            echo "Batas 280 menit tercapai. Hasil compile tersimpan di"
-            echo "remote cache BuildBuddy; jalankan full lagi, action"
-            echo "yang sudah selesai diambil dari cache."
-            exit 0
+            # BUG-06: timeout BUKAN sukses. Dulu exit 0 di sini lalu
+            # step Copy/Sign/Upload tetap jalan dan gagal membingungkan
+            # di cp (atau lebih buruk, mengangkat APK yang bukan hasil
+            # run ini). Sekarang run gagal eksplisit dengan kode 124,
+            # dan step Copy/Sign/Upload di bawah mensyaratkan
+            # success() sehingga bersih ter-skip, tidak ada APK
+            # setengah jadi yang terupload.
+            echo "::error::Build timeout: batas 280 menit tercapai dan APK BELUM jadi. Run ini GAGAL, bukan sukses."
+            echo "Hasil compile yang selesai tersimpan di remote cache"
+            echo "BuildBuddy; jalankan full lagi, action yang sudah"
+            echo "selesai diambil dari cache."
+            exit 124
           fi
           exit "$CODE"
 
@@ -325,15 +369,22 @@ jobs:
           df -h
           ls -lh ~/chromium-build/src/out/Default/apks/ 2>/dev/null || echo "APK belum jadi"
 
+      # success() eksplisit (BUG-06): kalau build gagal/timeout,
+      # Copy/Sign/Upload ter-skip bersih, tidak jalan setengah.
       - name: Copy APK to workspace
-        if: inputs.mode == 'full'
+        if: success() && inputs.mode == 'full'
         run: |
+          APK_SRC="$HOME/chromium-build/src/out/Default/apks/ChromePublic.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Build melaporkan sukses tapi APK tidak ada di $APK_SRC"
+            exit 1
+          fi
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          cp ~/chromium-build/src/out/Default/apks/ChromePublic.apk "$GITHUB_WORKSPACE/artifacts/LifeChanger.apk"
+          cp "$APK_SRC" "$GITHUB_WORKSPACE/artifacts/LifeChanger.apk"
           ls -lh "$GITHUB_WORKSPACE/artifacts/"
 
       - name: Sign APK (rilis bila secret lengkap, fallback debug)
-        if: inputs.mode == 'full'
+        if: success() && inputs.mode == 'full'
         env:
           LC_KEYSTORE_B64: ${{ secrets.LC_KEYSTORE_B64 }}
           LC_KEYSTORE_PASSWORD: ${{ secrets.LC_KEYSTORE_PASSWORD }}
@@ -405,7 +456,7 @@ jobs:
           echo "APK ditandatangani rilis dan terverifikasi."
 
       - name: Upload APK
-        if: inputs.mode == 'full'
+        if: success() && inputs.mode == 'full'
         uses: actions/upload-artifact@v4
         with:
           name: lifechanger-apk
