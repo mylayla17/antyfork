@@ -2175,7 +2175,7 @@ index 368bbe9..d63d32f 100644
  
      private final String mType;
      private final String mHost;
-@@ -74,41 +110,244 @@ final class LcProxyForwarder {
+@@ -74,41 +110,245 @@ final class LcProxyForwarder {
                  Base64.NO_WRAP);
      }
  
@@ -2204,8 +2204,9 @@ index 368bbe9..d63d32f 100644
                      InetAddress.getByName("127.0.0.1"), 0), 64);
              int port = server.getLocalPort();
 -            Thread accept = new Thread(() -> forwarder.acceptLoop(server),
++            final ServerSocket serverFinal = server;
 +            Thread accept = new Thread(
-+                    () -> forwarder.acceptLoop(server),
++                    () -> forwarder.acceptLoop(serverFinal),
                      "lc-proxy-accept");
              accept.setDaemon(true);
 +            sCurrent = forwarder;
@@ -2432,7 +2433,7 @@ index 368bbe9..d63d32f 100644
                  closeQuietly(client);
                  continue;
              }
-@@ -116,33 +355,64 @@ final class LcProxyForwarder {
+@@ -116,33 +356,64 @@ final class LcProxyForwarder {
                  try {
                      handle(client);
                  } catch (Throwable ignored) {
@@ -2504,7 +2505,7 @@ index 368bbe9..d63d32f 100644
          String auth = clientAuth != null ? clientAuth : mBasicAuth;
  
          boolean connect = "CONNECT".equals(method);
-@@ -163,15 +433,36 @@ final class LcProxyForwarder {
+@@ -163,15 +434,36 @@ final class LcProxyForwarder {
              targetPort = Integer.parseInt(parsed[1]);
              originPath = parsed[2];
          }
@@ -2543,7 +2544,7 @@ index 368bbe9..d63d32f 100644
                  OutputStream upOut = upstream.getOutputStream();
                  if (connect) {
                      writeAscii(clientOut,
-@@ -184,6 +475,7 @@ final class LcProxyForwarder {
+@@ -184,6 +476,7 @@ final class LcProxyForwarder {
                  }
              } else {
                  upstream = openHttpProxy();
@@ -2551,7 +2552,7 @@ index 368bbe9..d63d32f 100644
                  InputStream upIn = upstream.getInputStream();
                  OutputStream upOut = upstream.getOutputStream();
                  if (connect) {
-@@ -191,16 +483,19 @@ final class LcProxyForwarder {
+@@ -191,16 +484,19 @@ final class LcProxyForwarder {
                              + "Host: " + target + "\r\n"
                              + "Proxy-Authorization: " + auth + "\r\n"
                              + "Proxy-Connection: keep-alive\r\n\r\n");
@@ -2575,7 +2576,7 @@ index 368bbe9..d63d32f 100644
                          writeAscii(clientOut, response + "\r\n\r\n");
                          return;
                      }
-@@ -213,14 +508,61 @@ final class LcProxyForwarder {
+@@ -213,14 +509,61 @@ final class LcProxyForwarder {
                      writeAscii(upOut, "\r\n");
                  }
              }
@@ -2639,7 +2640,7 @@ index 368bbe9..d63d32f 100644
      private Socket openHttpProxy() throws IOException {
          Socket socket = new Socket();
          socket.setTcpNoDelay(true);
-@@ -241,8 +583,8 @@ final class LcProxyForwarder {
+@@ -241,8 +584,8 @@ final class LcProxyForwarder {
          return socket;
      }
  
@@ -2650,7 +2651,7 @@ index 368bbe9..d63d32f 100644
          Socket socket = new Socket();
          socket.setTcpNoDelay(true);
          socket.connect(new InetSocketAddress(mHost, mPort),
-@@ -250,9 +592,11 @@ final class LcProxyForwarder {
+@@ -250,9 +593,11 @@ final class LcProxyForwarder {
          socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
          InputStream in = socket.getInputStream();
          OutputStream out = socket.getOutputStream();
@@ -2665,7 +2666,7 @@ index 368bbe9..d63d32f 100644
          out.flush();
          int version = readByte(in);
          int method = readByte(in);
-@@ -260,18 +604,19 @@ final class LcProxyForwarder {
+@@ -260,18 +605,19 @@ final class LcProxyForwarder {
              throw new IOException("socks5 method rejected");
          }
          if (method == 2) {
@@ -2692,7 +2693,7 @@ index 368bbe9..d63d32f 100644
              }
          } else if (method != 0) {
              throw new IOException("socks5 method unsupported");
-@@ -284,9 +629,13 @@ final class LcProxyForwarder {
+@@ -284,9 +630,13 @@ final class LcProxyForwarder {
          request.write(1);
          request.write(0);
          byte[] ipv4 = parseIpv4(targetHost);
@@ -2706,7 +2707,7 @@ index 368bbe9..d63d32f 100644
          } else {
              byte[] host = stripBrackets(targetHost)
                      .getBytes(StandardCharsets.UTF_8);
-@@ -354,24 +703,25 @@ final class LcProxyForwarder {
+@@ -354,24 +704,25 @@ final class LcProxyForwarder {
          }
      }
  
@@ -2744,7 +2745,7 @@ index 368bbe9..d63d32f 100644
          }
          if (buffer.size() == 0) return null;
          String text = new String(buffer.toByteArray(),
-@@ -427,8 +777,9 @@ final class LcProxyForwarder {
+@@ -427,8 +778,9 @@ final class LcProxyForwarder {
      /** Returns {host, port} for host:port, [ipv6]:port or bare host. */
      private static String[] splitHostPort(String authority, int defaultPort) {
          String value = authority.trim();
@@ -2756,7 +2757,7 @@ index 368bbe9..d63d32f 100644
          if (value.startsWith("[")) {
              int close = value.indexOf(']');
              if (close > 0) {
-@@ -464,12 +815,14 @@ final class LcProxyForwarder {
+@@ -464,12 +816,14 @@ final class LcProxyForwarder {
          return new String[] {hostPort[0], hostPort[1], path};
      }
  
@@ -2773,7 +2774,7 @@ index 368bbe9..d63d32f 100644
          }
      }
  
-@@ -492,6 +845,18 @@ final class LcProxyForwarder {
+@@ -492,6 +846,18 @@ final class LcProxyForwarder {
          return out;
      }
  
@@ -2792,7 +2793,7 @@ index 368bbe9..d63d32f 100644
      static String stripBrackets(String host) {
          if (host != null && host.startsWith("[") && host.endsWith("]")) {
              return host.substring(1, host.length() - 1);
-@@ -524,4 +889,12 @@ final class LcProxyForwarder {
+@@ -524,4 +890,12 @@ final class LcProxyForwarder {
          } catch (IOException ignored) {
          }
      }
