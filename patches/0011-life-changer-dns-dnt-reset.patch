@@ -1,0 +1,858 @@
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index 9569c45..ef7f7ef 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -39,8 +39,11 @@ Persona ParsePersona() {
+   std::vector<std::string> fields = SplitString(
+       command_line->GetSwitchValueASCII("lc-persona"), ";",
+       KEEP_WHITESPACE, SPLIT_WANT_ALL);
+-  // 15 fields: original format. 17 fields: plus lat/lon microdegrees.
+-  if ((fields.size() != 15 && fields.size() != 17) || fields[0] != "v1") {
++  // 15 fields: original. 17: plus lat/lon. 19: plus DNS mode and
++  // DoH template. Older senders keep working.
++  if ((fields.size() != 15 && fields.size() != 17 &&
++       fields.size() != 19) ||
++      fields[0] != "v1") {
+     return persona;
+   }
+   persona.seed = fields[1];
+@@ -56,14 +59,15 @@ Persona ParsePersona() {
+   persona.language = fields[11];
+   persona.timezone = fields[12];
+   const std::string& flags = fields[13];
+-  if (flags.size() == 4) {
++  if (flags.size() == 4 || flags.size() == 5) {
+     persona.canvas_noise = flags[0] == '1';
+     persona.audio_noise = flags[1] == '1';
+     persona.webrtc_guard = flags[2] == '1';
+     persona.geo_follow_proxy = flags[3] == '1';
++    persona.do_not_track = flags.size() == 5 && flags[4] == '1';
+   }
+   persona.has_proxy = fields[14] == "1";
+-  if (fields.size() == 17 && !fields[15].empty() && !fields[16].empty() &&
++  if (fields.size() >= 17 && !fields[15].empty() && !fields[16].empty() &&
+       fields[15].size() <= 10 && fields[16].size() <= 10) {
+     const int lat_e6 = ParseInt(fields[15], 0);
+     const int lon_e6 = ParseInt(fields[16], 0);
+@@ -76,6 +80,10 @@ Persona ParsePersona() {
+       persona.longitude = lon_e6 / 1000000.0;
+     }
+   }
++  if (fields.size() == 19) {
++    persona.dns_mode = fields[17];
++    persona.doh_template = fields[18];
++  }
+   // A persona without a seed or a model is not a persona; fall back
+   // to stock behaviour instead of half-applying identity fields.
+   persona.valid = !persona.seed.empty() && !persona.model.empty();
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+index 3ed9a3a..977ec8f 100644
+--- a/base/lc_persona.h
++++ b/base/lc_persona.h
+@@ -17,8 +17,10 @@ namespace base::lc {
+ // process appends it from Java, RenderProcessHost copies it to
+ // renderers). Format, semicolon separated, fields sanitized in Java:
+ // v1;seed;model;manufacturer;android;cores;mem_gb;width;height;
+-// dpr_x100;gpu;language;timezone;flags;has_proxy[;lat_e6;lon_e6]
+-// flags is four '0'/'1' chars: canvas, audio, webrtc, geolocation.
++// dpr_x100;gpu;language;timezone;flags;has_proxy[;lat_e6;lon_e6
++// [;dns_mode;doh_template]]
++// flags is '0'/'1' chars: canvas, audio, webrtc, geolocation,
++// do-not-track (the fifth char was added later; four is accepted).
+ // The trailing latitude/longitude fields (integer microdegrees,
+ // empty when unset) were added after the first 15 fields; a switch
+ // with exactly 15 fields is still accepted (no coordinates), so old
+@@ -44,6 +46,12 @@ struct BASE_EXPORT Persona {
+   bool audio_noise = false;
+   bool webrtc_guard = false;
+   bool geo_follow_proxy = false;
++  bool do_not_track = false;
++  // DNS per profile: "system" (Secure DNS off, resolver follows
++  // OS/VPN), "doh" (Secure DNS with doh_template), "automatic"
++  // (stock Chromium). Empty = stock.
++  std::string dns_mode;
++  std::string doh_template;
+   bool has_proxy = false;
+   // Persona coordinates for the geolocation override. has_geo is
+   // false when the profile has no coordinates (manual, city preset
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index e1c5b4b..d8fe2f2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -12,6 +12,7 @@ import android.graphics.Color;
+ import android.graphics.Typeface;
+ import android.graphics.drawable.GradientDrawable;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Process;
+ import android.text.Editable;
+@@ -20,6 +21,8 @@ import android.text.TextWatcher;
+ import android.view.Gravity;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.view.WindowInsets;
++import android.widget.AdapterView;
+ import android.widget.ArrayAdapter;
+ import android.widget.Button;
+ import android.widget.EditText;
+@@ -279,6 +282,19 @@ public class LcProfileManagerActivity extends Activity {
+         mTabBar.setBackgroundColor(CARD);
+         mTabBar.setPadding(dp(8), dp(6), dp(8), dp(10));
+         root.addView(mTabBar);
++        // Bottom inset: without this the tab bar sits under the
++        // system navigation bar on gesture/3-button devices and
++        // PROFIL/PROXY/SCENARIO/AKUN are half covered (seen on
++        // POCO X6). Pad the tab bar by the nav-bar inset.
++        root.setOnApplyWindowInsetsListener((view, insets) -> {
++            int bottom = Build.VERSION.SDK_INT >= 30
++                    ? insets.getInsets(
++                            WindowInsets.Type.navigationBars())
++                            .bottom
++                    : insets.getSystemWindowInsetBottom();
++            mTabBar.setPadding(dp(8), dp(6), dp(8), dp(10) + bottom);
++            return insets;
++        });
+         setContentView(root);
+         maybeUnlock();
+     }
+@@ -676,7 +692,7 @@ public class LcProfileManagerActivity extends Activity {
+ 
+     private void profileMenu(LcProfiles.Profile p, boolean active) {
+         String[] items = {
+-            "Duplikat", "Proxy & Cookie",
++            "Duplikat", "Proxy & Cookie", "Reset Browser (Fresh)",
+             p.archived ? "Keluarkan dari arsip" : "Arsipkan", "Hapus"
+         };
+         new AlertDialog.Builder(this)
+@@ -685,7 +701,8 @@ public class LcProfileManagerActivity extends Activity {
+                     switch (which) {
+                         case 0: duplicate(p); break;
+                         case 1: proxyCookieScreen(p); break;
+-                        case 2:
++                        case 2: confirmResetBrowser(p); break;
++                        case 3:
+                             p.archived = !p.archived;
+                             if (!saveProfile(p)) p.archived = !p.archived;
+                             showTab("profil");
+@@ -775,14 +792,61 @@ public class LcProfileManagerActivity extends Activity {
+         label.setPadding(0, dp(14), 0, dp(6));
+         parent.addView(label);
+         Spinner spinner = new Spinner(this);
+-        spinner.setAdapter(new ArrayAdapter<>(this,
+-                android.R.layout.simple_spinner_dropdown_item, labels));
+-        spinner.setSelection(selected);
++        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(
++                android.R.layout.simple_spinner_dropdown_item);
++        spinner.setAdapter(adapter);
++        // setSelection before attach can be dropped on some
++        // devices, leaving the closed spinner showing a preset
++        // the profile does not have (Galaxy A16 vs the saved
++        // Redmi persona on POCO). Re-apply after layout.
++        final int selectedIndex = selected;
++        spinner.setSelection(selectedIndex);
++        spinner.post(() -> spinner.setSelection(selectedIndex));
++        spinner.setBackground(rounded(CARD2, 12));
++        parent.addView(spinner);
++        return spinner;
++    }
++
++    /** DNS choice per profile: system/VPN (default), manual DoH,
++     *  or stock automatic. Returns the spinner; the template
++     *  field is created by the caller. */
++    private Spinner dnsSpinner(LinearLayout parent,
++            LcProfiles.Profile p) {
++        List<String> labels = new ArrayList<>();
++        labels.add("DNS sistem / VPN (disarankan, ikut IP VPN)");
++        labels.add("Secure DNS manual (DoH)");
++        labels.add("Otomatis (bawaan Chromium)");
++        int selected = "doh".equals(p.dnsMode) ? 1
++                : ("automatic".equals(p.dnsMode) ? 2 : 0);
++        TextView label = text("DNS profil", 12, MUTED, true);
++        label.setPadding(0, dp(14), 0, dp(6));
++        parent.addView(label);
++        Spinner spinner = new Spinner(this);
++        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(
++                android.R.layout.simple_spinner_dropdown_item);
++        spinner.setAdapter(adapter);
++        final int selectedIndex = selected;
++        spinner.setSelection(selectedIndex);
++        spinner.post(() -> spinner.setSelection(selectedIndex));
+         spinner.setBackground(rounded(CARD2, 12));
+         parent.addView(spinner);
++        parent.addView(text("Sistem/VPN mematikan Secure DNS "
++                + "Chromium agar DNS di whoer mengikuti VPN. "
++                + "DoH manual untuk negara proxy, mis. "
++                + "https://cloudflare-dns.com/dns-query", 11,
++                FAINT, false));
+         return spinner;
+     }
+ 
++    private static String dnsModeOf(Spinner spinner) {
++        int i = spinner.getSelectedItemPosition();
++        return i == 1 ? "doh" : (i == 2 ? "automatic" : "system");
++    }
++
+     private void editProfileScreen(LcProfiles.Profile existing) {
+         boolean isNew = existing == null;
+         LcProfiles.Profile p = isNew
+@@ -994,9 +1058,16 @@ public class LcProfileManagerActivity extends Activity {
+                 applyCity.getLayoutParams();
+         alp.topMargin = dp(10);
+         mContent.addView(applyCity);
+-        mContent.addView(text("Situs hanya menerima koordinat ini "
+-                + "setelah izin lokasi diberikan, seperti biasa. "
+-                + "Toggle geolocation di atas mematikan override.",
++        if (!p.geoCity.isEmpty()) {
++            mContent.addView(text("Lokasi dari IP terakhir: "
++                    + p.geoCity, 12, TEAL, false));
++        }
++        mContent.addView(text("Kota preset hanya contoh umum. "
++                + "Untuk lokasi persis IP/VPN/proxy sekarang, "
++                + "pakai Tes IP: kota, timezone dan koordinat "
++                + "hasilnya otomatis mengisi persona. Situs hanya "
++                + "menerima koordinat ini setelah izin lokasi "
++                + "diberikan, seperti biasa.",
+                 11, FAINT, false));
+         return form;
+     }
+@@ -1068,22 +1139,54 @@ public class LcProfileManagerActivity extends Activity {
+ 
+             List<LcProfiles.Preset> presets = new ArrayList<>();
+             Spinner presetSpinner = presetSpinner(mContent, p, presets);
+-            LcProfiles.Preset preset = LcProfiles.presetById(this, p.presetId);
+             LinearLayout identity = cardBox();
+-            identity.addView(text("Identitas browser", 15, TEXT, true));
+-            identity.addView(text("Perangkat: " + preset.label + " ("
+-                    + preset.model + ")", 13, MUTED, false));
+-            identity.addView(text("Chipset/GPU: " + preset.soc + " · "
+-                    + preset.gpu, 13, MUTED, false));
+-            identity.addView(text("Layar: " + preset.width + "×"
+-                    + preset.height + " · " + preset.densityDpi + "dpi · "
+-                    + preset.cores + " core · RAM "
+-                    + preset.deviceMemoryGb + "GB", 13, MUTED, false));
+-            identity.addView(text("User-Agent: " + preset.userAgent, 11,
+-                    FAINT, false));
+-            identity.addView(text("Client Hints model: " + preset.model
+-                    + " · Android " + preset.androidVersion, 12, MUTED,
+-                    false));
++            // Identity card follows the spinner live. It used to
++            // be static, so picking another preset left the card
++            // showing the old device ("identitas tidak terganti").
++            Runnable renderIdentity = () -> {
++                int pi = presetSpinner.getSelectedItemPosition();
++                LcProfiles.Preset preset = pi >= 0
++                        && pi < presets.size() ? presets.get(pi)
++                        : LcProfiles.presetById(this, p.presetId);
++                boolean ok = LcProfiles.presetMatchesHost(this,
++                        preset);
++                identity.removeAllViews();
++                identity.addView(text("Identitas browser", 15, TEXT,
++                        true));
++                identity.addView(text("Perangkat: " + preset.label
++                        + " (" + preset.model + ")"
++                        + (ok ? "" : "  ⚠ tidak cocok HP ini, "
++                                + "Launch terkunci"), 13,
++                        ok ? MUTED : AMBER, false));
++                identity.addView(text("Chipset/GPU: " + preset.soc
++                        + " · " + preset.gpu, 13, MUTED, false));
++                identity.addView(text("Layar: " + preset.width + "×"
++                        + preset.height + " · " + preset.densityDpi
++                        + "dpi · " + preset.cores + " core · RAM "
++                        + preset.deviceMemoryGb + "GB", 13, MUTED,
++                        false));
++                identity.addView(text("User-Agent: "
++                        + preset.userAgent, 11, FAINT, false));
++                identity.addView(text("Client Hints model: "
++                        + preset.model + " · Android "
++                        + preset.androidVersion, 12, MUTED, false));
++            };
++            presetSpinner.setOnItemSelectedListener(
++                    new AdapterView.OnItemSelectedListener() {
++                        @Override
++                        public void onItemSelected(
++                                AdapterView<?> parent, View view,
++                                int position, long id) {
++                            renderIdentity.run();
++                        }
++
++                        @Override
++                        public void onNothingSelected(
++                                AdapterView<?> parent) {
++                            renderIdentity.run();
++                        }
++                    });
++            renderIdentity.run();
+             mContent.addView(identity);
+ 
+             EditText language = field(mContent, "Bahasa", "id-ID", p.language);
+@@ -1099,6 +1202,13 @@ public class LcProfileManagerActivity extends Activity {
+             Switch geo = toggleRow(mContent, "Geolocation persona",
+                     "Koordinat persona, bukan lokasi HP asli",
+                     p.geoFollowProxy);
++            Switch dnt = toggleRow(mContent, "Do Not Track",
++                    "Header DNT + navigator.doNotTrack",
++                    p.doNotTrack);
++            Spinner dnsSpinner = dnsSpinner(mContent, p);
++            EditText doh = field(mContent, "Template DoH (bila manual)",
++                    "https://cloudflare-dns.com/dns-query",
++                    p.dohTemplate);
+             GeoForm geoForm = addGeoForm(p, timezone);
+ 
+             EditText seed = field(mContent, "Seed", "32 hex", p.seed);
+@@ -1120,6 +1230,9 @@ public class LcProfileManagerActivity extends Activity {
+                 p.audioNoise = audio.isChecked();
+                 p.webrtcGuard = webrtc.isChecked();
+                 p.geoFollowProxy = geo.isChecked();
++                p.doNotTrack = dnt.isChecked();
++                p.dnsMode = dnsModeOf(dnsSpinner);
++                p.dohTemplate = doh.getText().toString().trim();
+                 String s = seed.getText().toString().trim();
+                 if (s.matches("[0-9a-fA-F]{32}")) {
+                     p.seed = s.toLowerCase(Locale.ROOT);
+@@ -1189,8 +1302,15 @@ public class LcProfileManagerActivity extends Activity {
+                     p.proxyPass);
+             pass.setInputType(InputType.TYPE_CLASS_TEXT
+                     | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++            Spinner dnsSpinner = dnsSpinner(mContent, p);
++            EditText doh = field(mContent,
++                    "Template DoH (bila manual)",
++                    "https://cloudflare-dns.com/dns-query",
++                    p.dohTemplate);
+             Button test = ghostButton("Tes IP", v -> {
+                 applyProxyForm(p, proxySpinner, host, port, user, pass);
++                p.dnsMode = dnsModeOf(dnsSpinner);
++                p.dohTemplate = doh.getText().toString().trim();
+                 testIp(p);
+             });
+             LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams)
+@@ -1199,6 +1319,8 @@ public class LcProfileManagerActivity extends Activity {
+             mContent.addView(test);
+             Button save = primaryButton("Simpan Proxy", v -> {
+                 applyProxyForm(p, proxySpinner, host, port, user, pass);
++                p.dnsMode = dnsModeOf(dnsSpinner);
++                p.dohTemplate = doh.getText().toString().trim();
+                 String proxyError = LcProfiles.proxyConfigError(p);
+                 if (proxyError != null) {
+                     toast("Proxy tidak valid: " + proxyError);
+@@ -1250,30 +1372,14 @@ public class LcProfileManagerActivity extends Activity {
+             mContent.addView(row2);
+ 
+             mContent.addView(section("Data profil"));
+-            Button wipe = ghostButton("Hapus Data Profil Ini", v -> {
+-                    if (p.id.equals(LcProfiles.processProfileId(this))) {
+-                        toast("Profil aktif tidak bisa dihapus datanya "
+-                                + "saat dipakai. Launch profil lain dulu.");
+-                        return;
+-                    }
+-                    new AlertDialog.Builder(this)
+-                            .setTitle("Hapus data profil?")
+-                            .setMessage("Cookie, storage dan history profil \""
+-                                    + p.name + "\" dihapus. Profilnya tetap "
+-                                    + "ada. Profil aktif: berlaku setelah "
+-                                    + "restart proses.")
+-                            .setNegativeButton("Batal", null)
+-                            .setPositiveButton("Hapus", (d, w) -> {
+-                                new Thread(() -> LcProfiles
+-                                        .deleteProfileData(this, p.id))
+-                                        .start();
+-                                sRestartNeeded = true;
+-                                toast("Data profil dihapus.");
+-                            })
+-                            .show();
+-            });
++            Button wipe = ghostButton("Reset Browser (Fresh)",
++                    v -> confirmResetBrowser(p));
+             wipe.setTextColor(RED);
+             mContent.addView(wipe);
++            mContent.addView(text("Menghapus cookie, storage, "
++                    + "history dan cache profil ini. Persona dan "
++                    + "proxy tetap. Profil aktif di-restart fresh.",
++                    11, FAINT, false));
+             Button back = ghostButton("Kembali", v -> showTab("proxy"));
+             LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams)
+                     back.getLayoutParams();
+@@ -1807,6 +1913,45 @@ public class LcProfileManagerActivity extends Activity {
+ 
+     // ---------- aksi profil ----------
+ 
++    /** Fresh-browser reset for one profile: cookie, storage,
++     *  history and cache wiped, profile/persona/proxy kept.
++     *  Non-active profiles wipe immediately; the active profile
++     *  is marked and wiped at next startup, then relaunched, so
++     *  no live browser keeps using half-deleted data. */
++    private void confirmResetBrowser(LcProfiles.Profile p) {
++        new AlertDialog.Builder(this)
++                .setTitle("Reset browser fresh?")
++                .setMessage("Cookie, storage, history dan cache "
++                        + "profil \"" + p.name + "\" dihapus. "
++                        + "Persona, preset dan proxy tetap. "
++                        + "Browser profil ini mulai seperti baru.")
++                .setNegativeButton("Batal", null)
++                .setPositiveButton("Reset", (dialog, which) -> {
++                    if (p.id.equals(
++                            LcProfiles.processProfileId(this))) {
++                        if (!LcProfiles.markResetPending(this,
++                                p.id)) {
++                            toast("Gagal menandai reset. Coba lagi.");
++                            return;
++                        }
++                        sRestartNeeded = true;
++                        LcProfiles.markRestartNeeded(this, p.id);
++                        toast("Reset dijadwalkan, browser "
++                                + "di-restart fresh.");
++                        launch(p);
++                    } else {
++                        new Thread(() -> {
++                            LcProfiles.deleteProfileData(this,
++                                    p.id);
++                            runOnUiThread(() -> toast(
++                                    "Browser profil \"" + p.name
++                                            + "\" sudah fresh."));
++                        }).start();
++                    }
++                })
++                .show();
++    }
++
+     private void duplicate(LcProfiles.Profile p) {
+         if (p.id.equals(LcProfiles.processProfileId(this))) {
+             toast("Profil aktif tidak bisa diduplikat saat dipakai. "
+@@ -1863,11 +2008,17 @@ public class LcProfileManagerActivity extends Activity {
+                 .show();
+     }
+ 
++    /** IP test with endpoint fallback. ipapi.co alone failed on
++     *  device (rate limit / 403) and HttpURLConnection surfaced
++     *  only the URL as the exception message, so the dialog said
++     *  "Tes IP gagal: https://ipapi.co/json/" with no cause.
++     *  Now: three endpoints, HTTP status checked explicitly,
++     *  every failure named, and a successful result fills the
++     *  persona city/timezone/coordinates from the current IP
++     *  (Direct/VPN/proxy) automatically. */
+     private void testIp(LcProfiles.Profile p) {
+         String proxyError = LcProfiles.proxyConfigError(p);
+         if (proxyError != null) {
+-            // The old code fell through to a direct connection here,
+-            // showing the real IP as if it were the proxy result.
+             toast("Tes IP dibatalkan: " + proxyError);
+             return;
+         }
+@@ -1878,92 +2029,163 @@ public class LcProfileManagerActivity extends Activity {
+         }
+         toast("Mengetes IP…");
+         new Thread(() -> {
+-            String result;
++            String[] endpoints = {
++                "https://ipwho.is/",
++                "https://ipapi.co/json/",
++                "https://ipinfo.io/json",
++            };
++            StringBuilder errors = new StringBuilder();
++            String result = null;
+             double ipLatitude = Double.NaN;
+             double ipLongitude = Double.NaN;
+             String ipTimezone = "";
+-            HttpURLConnection conn = null;
+-            try {
+-                URL url = new URL("https://ipapi.co/json/");
+-                long start = System.currentTimeMillis();
+-                String responseText;
+-                if (p.hasProxy()) {
+-                    // Use proxy-layer HTTP CONNECT / SOCKS5 handshake so
+-                    // Proxy-Authorization never leaks to ipapi.co inside TLS.
+-                    responseText = LcProxyForwarder.fetchUrlThroughProxy(
+-                            p, url.toString(), 10000);
+-                } else {
+-                    conn = (HttpURLConnection) url.openConnection();
+-                    conn.setConnectTimeout(10000);
+-                    conn.setReadTimeout(10000);
+-                    StringBuilder body = new StringBuilder();
+-                    try (BufferedReader reader = new BufferedReader(
+-                            new InputStreamReader(conn.getInputStream(),
+-                                    StandardCharsets.UTF_8))) {
+-                        char[] chunk = new char[4096];
+-                        int n;
+-                        while ((n = reader.read(chunk)) > 0) {
+-                            body.append(chunk, 0, n);
+-                            if (body.length() > 65536) {
+-                                throw new Exception(
+-                                        "respons Tes IP terlalu besar");
++            String ipCity = "";
++            for (String endpoint : endpoints) {
++                HttpURLConnection conn = null;
++                try {
++                    long start = System.currentTimeMillis();
++                    String responseText;
++                    if (p.hasProxy()) {
++                        responseText = LcProxyForwarder
++                                .fetchUrlThroughProxy(p, endpoint,
++                                        10000);
++                    } else {
++                        conn = (HttpURLConnection) new URL(endpoint)
++                                .openConnection();
++                        conn.setConnectTimeout(10000);
++                        conn.setReadTimeout(10000);
++                        conn.setRequestProperty("Accept",
++                                "application/json");
++                        int code = conn.getResponseCode();
++                        if (code < 200 || code >= 300) {
++                            throw new Exception("HTTP " + code);
++                        }
++                        StringBuilder body = new StringBuilder();
++                        try (BufferedReader reader =
++                                new BufferedReader(
++                                        new InputStreamReader(
++                                                conn.getInputStream(),
++                                                StandardCharsets
++                                                        .UTF_8))) {
++                            char[] chunk = new char[4096];
++                            int n;
++                            while ((n = reader.read(chunk)) > 0) {
++                                body.append(chunk, 0, n);
++                                if (body.length() > 65536) {
++                                    throw new Exception(
++                                            "respons terlalu besar");
++                                }
+                             }
+                         }
++                        responseText = body.toString();
++                    }
++                    JSONObject json = new JSONObject(responseText);
++                    if (json.has("success")
++                            && !json.optBoolean("success", true)) {
++                        throw new Exception(json.optString(
++                                "message", "endpoint menolak"));
++                    }
++                    if (json.optBoolean("error", false)) {
++                        throw new Exception(json.optString(
++                                "reason", "endpoint error"));
++                    }
++                    String ip = json.optString("ip", "");
++                    if (ip.isEmpty()) {
++                        throw new Exception("respons tanpa IP");
++                    }
++                    String city = json.optString("city", "?");
++                    String country = json.optString("country_name",
++                            json.optString("country", "?"));
++                    String org = json.optString("org", "");
++                    if (org.isEmpty()) {
++                        JSONObject connInfo =
++                                json.optJSONObject("connection");
++                        if (connInfo != null) {
++                            org = connInfo.optString("isp", "?");
++                        }
++                    }
++                    Object tzValue = json.opt("timezone");
++                    String tz = tzValue instanceof JSONObject
++                            ? ((JSONObject) tzValue).optString(
++                                    "id", "")
++                            : json.optString("timezone", "");
++                    double lat = json.optDouble("latitude",
++                            Double.NaN);
++                    double lon = json.optDouble("longitude",
++                            Double.NaN);
++                    String loc = json.optString("loc", "");
++                    if ((Double.isNaN(lat) || Double.isNaN(lon))
++                            && loc.contains(",")) {
++                        String[] parts = loc.split(",", -1);
++                        try {
++                            lat = Double.parseDouble(parts[0]);
++                            lon = Double.parseDouble(parts[1]);
++                        } catch (Exception ignored) {
++                        }
+                     }
+-                    responseText = body.toString();
++                    long ms = System.currentTimeMillis() - start;
++                    ipLatitude = lat;
++                    ipLongitude = lon;
++                    ipTimezone = tz;
++                    ipCity = city + ", " + country;
++                    result = "IP: " + ip
++                            + "\nKota: " + ipCity
++                            + "\nISP: " + (org.isEmpty() ? "?" : org)
++                            + "\nTimezone IP: "
++                            + (tz.isEmpty() ? "?" : tz)
++                            + "\nKoordinat IP: " + lat + ", " + lon
++                            + "\nLatensi: " + ms + " ms"
++                            + "\nJalur: " + p.proxyLabel()
++                            + "\nSumber: " + endpoint;
++                    break;
++                } catch (Exception e) {
++                    String msg = e.getMessage();
++                    errors.append("\n• ").append(endpoint)
++                            .append(" → ")
++                            .append(e.getClass().getSimpleName())
++                            .append(msg == null || msg.isEmpty()
++                                    ? "" : ": " + msg);
++                } finally {
++                    if (conn != null) conn.disconnect();
+                 }
+-                long ms = System.currentTimeMillis() - start;
+-                JSONObject json = new JSONObject(responseText);
+-                result = "IP: " + json.optString("ip", "?")
+-                        + "\nKota: " + json.optString("city", "?") + ", "
+-                        + json.optString("country_name", "?")
+-                        + "\nISP: " + json.optString("org", "?")
+-                        + "\nTimezone IP: "
+-                        + json.optString("timezone", "?")
+-                        + "\nTimezone profil: " + p.timezone
+-                        + "\nKoordinat IP: "
+-                        + json.optString("latitude", "?") + ", "
+-                        + json.optString("longitude", "?")
+-                        + "\nLatensi: " + ms + " ms"
+-                        + "\nJalur: " + p.proxyLabel();
+-                ipLatitude = json.optDouble("latitude", Double.NaN);
+-                ipLongitude = json.optDouble("longitude", Double.NaN);
+-                ipTimezone = json.optString("timezone", "");
+-            } catch (Exception e) {
+-                result = "Tes IP gagal: " + e.getMessage();
+-            } finally {
+-                if (conn != null) conn.disconnect();
++            }
++            if (result == null) {
++                result = "Tes IP gagal di semua endpoint:" + errors
++                        + "\nCek koneksi/VPN lalu coba lagi.";
+             }
+             String msg = result;
+             double lat = ipLatitude;
+             double lon = ipLongitude;
+             String tz = ipTimezone;
++            String cityLabel = ipCity;
++            boolean hasLocation = !Double.isNaN(lat)
++                    && !Double.isNaN(lon) && lat >= -90 && lat <= 90
++                    && lon >= -180 && lon <= 180;
+             runOnUiThread(() -> {
+-                if (!isFinishing()) {
+-                    AlertDialog.Builder builder = new AlertDialog.Builder(this)
+-                            .setTitle("Hasil Tes IP")
+-                            .setMessage(msg)
+-                            .setPositiveButton("OK", null);
+-                    if (!Double.isNaN(lat) && !Double.isNaN(lon)
+-                            && lat >= -90 && lat <= 90
+-                            && lon >= -180 && lon <= 180) {
+-                        builder.setNeutralButton("Pakai Lokasi IP",
+-                                (dialog, which) -> {
+-                                    p.geoLatitude = lat;
+-                                    p.geoLongitude = lon;
+-                                    p.geoSet = true;
+-                                    p.geoFollowProxy = true;
+-                                    if (!tz.isEmpty()) p.timezone = tz;
+-                                    if (saveProfile(p)) {
+-                                        toast("Koordinat + timezone IP "
+-                                                + "disimpan ke profil. Bila "
+-                                                + "sedang mengedit, tutup dan "
+-                                                + "buka lagi editornya.");
+-                                    }
+-                                });
++                if (isFinishing()) return;
++                String shown = msg;
++                if (hasLocation) {
++                    // Persona follows the current IP by default:
++                    // city, timezone and coordinates are filled
++                    // in and saved, no extra tap needed.
++                    p.geoLatitude = lat;
++                    p.geoLongitude = lon;
++                    p.geoSet = true;
++                    p.geoFollowProxy = true;
++                    p.geoCity = cityLabel;
++                    if (!tz.isEmpty()) p.timezone = tz;
++                    if (saveProfile(p)) {
++                        shown += "\n\nLokasi IP otomatis dipakai: "
++                                + "kota, timezone dan koordinat "
++                                + "persona mengikuti IP ini. "
++                                + "Berlaku setelah Launch ulang.";
+                     }
+-                    builder.show();
+                 }
++                new AlertDialog.Builder(this)
++                        .setTitle("Hasil Tes IP")
++                        .setMessage(shown)
++                        .setPositiveButton("OK", null)
++                        .show();
+             });
+         }).start();
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index ebe3ffa..b56002d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -94,6 +94,16 @@ public final class LcProfiles {
+         public boolean canvasNoise = true;
+         public boolean audioNoise = true;
+         public boolean webrtcGuard = true;
++        /** Do Not Track: DNT header + navigator.doNotTrack. */
++        public boolean doNotTrack = true;
++        /** system (default, follows VPN/OS resolver, Secure DNS
++         *  off so whoer DNS matches the VPN exit) | doh (manual
++         *  Secure DNS template) | automatic (stock Chromium). */
++        public String dnsMode = "system";
++        public String dohTemplate = "";
++        /** City/country from the last IP test, shown in the geo
++         *  form so the persona location has a human label. */
++        public String geoCity = "";
+         /** direct | http | https | socks5. Direct is the default and
+          *  means no proxy switch at all, so a system VPN outside the
+          *  app keeps working untouched. */
+@@ -123,6 +133,10 @@ public final class LcProfiles {
+             o.put("canvasNoise", canvasNoise);
+             o.put("audioNoise", audioNoise);
+             o.put("webrtcGuard", webrtcGuard);
++            o.put("doNotTrack", doNotTrack);
++            o.put("dnsMode", dnsMode);
++            o.put("dohTemplate", dohTemplate);
++            o.put("geoCity", geoCity);
+             o.put("proxyType", proxyType); o.put("proxyHost", proxyHost);
+             o.put("proxyPort", proxyPort); o.put("proxyUser", proxyUser);
+             // Encrypted at rest with an Android Keystore key (see
+@@ -160,6 +174,14 @@ public final class LcProfiles {
+             p.canvasNoise = o.optBoolean("canvasNoise", true);
+             p.audioNoise = o.optBoolean("audioNoise", true);
+             p.webrtcGuard = o.optBoolean("webrtcGuard", true);
++            p.doNotTrack = o.optBoolean("doNotTrack", true);
++            p.dnsMode = o.optString("dnsMode", "system");
++            if (!"doh".equals(p.dnsMode)
++                    && !"automatic".equals(p.dnsMode)) {
++                p.dnsMode = "system";
++            }
++            p.dohTemplate = o.optString("dohTemplate", "");
++            p.geoCity = o.optString("geoCity", "");
+             p.proxyType = o.optString("proxyType", "direct");
+             p.proxyHost = o.optString("proxyHost", "");
+             p.proxyPort = o.optInt("proxyPort", 0);
+@@ -189,6 +211,8 @@ public final class LcProfiles {
+             p.geoLongitude = geoLongitude;
+             p.canvasNoise = canvasNoise; p.audioNoise = audioNoise;
+             p.webrtcGuard = webrtcGuard;
++            p.doNotTrack = doNotTrack; p.dnsMode = dnsMode;
++            p.dohTemplate = dohTemplate; p.geoCity = geoCity;
+             p.proxyType = proxyType; p.proxyHost = proxyHost;
+             p.proxyPort = proxyPort; p.proxyUser = proxyUser;
+             p.proxyPass = proxyPass;
+@@ -1057,6 +1081,28 @@ public final class LcProfiles {
+      *  the reduced Android UA is identical for every device anyway.
+      *  Direct profiles get no proxy switch, so an external VPN keeps
+      *  working at OS level. */
++    /** Marks a profile for a fresh-browser reset at next startup.
++     *  The wipe itself runs in applyStartup before the profile
++     *  data directory is opened, so even the active profile can
++     *  be reset safely (the manager restarts the process). */
++    public static boolean markResetPending(Context context, String id) {
++        if (!isValidId(id)) return false;
++        return writeFileSync(new File(dir(context),
++                "reset_pending_" + id + ".txt"), "1");
++    }
++
++    private static void consumeResetPending(Context context,
++            String id) {
++        File marker = new File(dir(context),
++                "reset_pending_" + id + ".txt");
++        if (!marker.exists()) return;
++        // Delete the marker first: a crash mid-wipe must not loop
++        // wiping on every startup.
++        //noinspection ResultOfMethodCallIgnored
++        marker.delete();
++        deleteProfileData(context, id);
++    }
++
+     public static void applyStartup(Context context) {
+         installCrashLogger(context);
+         // Life Changer automation: scenario runner callbacks + the
+@@ -1066,6 +1112,7 @@ public final class LcProfiles {
+         Profile profile;
+         try {
+             profile = activeProfile(context);
++            consumeResetPending(context, profile.id);
+             PathUtils.setPrivateDataDirectorySuffix(
+                     "lc_" + profile.id, "lc_cache_" + profile.id);
+         } catch (Throwable t) {
+@@ -1721,7 +1768,8 @@ public final class LcProfiles {
+         String flags = (profile.canvasNoise ? "1" : "0")
+                 + (profile.audioNoise ? "1" : "0")
+                 + (profile.webrtcGuard ? "1" : "0")
+-                + (profile.geoFollowProxy ? "1" : "0");
++                + (profile.geoFollowProxy ? "1" : "0")
++                + (profile.doNotTrack ? "1" : "0");
+         String value = "v1"
+                 + ";" + clean(profile.seed)
+                 + ";" + clean(preset.model)
+@@ -1753,6 +1801,11 @@ public final class LcProfiles {
+         } else {
+             value += ";;";
+         }
++        // Trailing DNS fields: mode + DoH template. Template is
++        // sanitized like every other field (';'/'=' stripped), so
++        // a template cannot smuggle extra persona fields.
++        value += ";" + clean(profile.dnsMode)
++                + ";" + clean(profile.dohTemplate);
+         CommandLine.getInstance().appendSwitchWithValue("lc-persona", value);
+     }
+ 
+diff --git a/chrome/browser/net/stub_resolver_config_reader.cc b/chrome/browser/net/stub_resolver_config_reader.cc
+index 6b059fc..4854bb1 100644
+--- a/chrome/browser/net/stub_resolver_config_reader.cc
++++ b/chrome/browser/net/stub_resolver_config_reader.cc
+@@ -13,6 +13,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/lc_persona.h"
+ #include "base/location.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -423,6 +424,23 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
+     parental_controls_checked_ = true;
+   }
+ 
++  // Life Changer DNS per profile (one profile per process, so the
++  // persona switch is the profile's DNS choice). "system" forces
++  // Secure DNS off: resolution follows the OS/VPN resolver, so
++  // whoer-style DNS checks match the VPN exit instead of a DoH
++  // provider in another country. "doh" forces Secure mode with
++  // the profile template. "automatic"/absent keeps stock.
++  const base::lc::Persona& lc_persona = base::lc::GetPersona();
++  std::string lc_doh_template;
++  if (lc_persona.valid && lc_persona.dns_mode == "system") {
++    secure_dns_mode = net::SecureDnsMode::kOff;
++    check_parental_controls = false;
++  } else if (lc_persona.valid && lc_persona.dns_mode == "doh" &&
++             !lc_persona.doh_template.empty()) {
++    secure_dns_mode = net::SecureDnsMode::kSecure;
++    lc_doh_template = lc_persona.doh_template;
++  }
++
+   bool additional_dns_query_types_enabled =
+       local_state_->GetBoolean(prefs::kAdditionalDnsQueryTypesEnabled);
+ 
+@@ -430,7 +448,9 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
+   std::vector<net::IPEndPoint> fallback_doh_nameservers;
+   if (secure_dns_mode != net::SecureDnsMode::kOff) {
+     doh_config = net::DnsOverHttpsConfig::FromStringLax(
+-        GetDnsOverHttpsConfigSource()->GetDnsOverHttpsTemplates());
++        lc_doh_template.empty()
++            ? GetDnsOverHttpsConfigSource()->GetDnsOverHttpsTemplates()
++            : lc_doh_template);
+     if (ShouldUseDohFallback(secure_dns_mode,
+                              *GetDnsOverHttpsConfigSource())) {
+       mode_details =
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 3abe79c..114a403 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -175,6 +175,12 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+   // carry WebRTC so the real IP cannot leak around it; Direct (or an
+   // external VPN) exposes only the public interface, no local IPs.
+   const base::lc::Persona& lc_persona = base::lc::GetPersona();
++  if (lc_persona.valid) {
++    // Life Changer Do Not Track per profile: this one renderer
++    // preference drives both the DNT request header and
++    // navigator.doNotTrack in stock Chromium.
++    prefs->enable_do_not_track = lc_persona.do_not_track;
++  }
+   if (lc_persona.valid && lc_persona.webrtc_guard) {
+     prefs->webrtc_ip_handling_policy = blink::ToWebRTCIPHandlingPolicy(
+         lc_persona.has_proxy ? "disable_non_proxied_udp"
