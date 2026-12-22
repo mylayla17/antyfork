@@ -160,14 +160,13 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcP
 index 584c889..04653ca 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
-@@ -5,11 +5,10 @@
+@@ -5,10 +5,9 @@
  package org.chromium.chrome.browser.lifechanger;
  
  import android.app.Activity;
 -import android.app.AlarmManager;
  import android.app.AlertDialog;
 -import android.app.PendingIntent;
- import android.content.Context;
  import android.content.Intent;
 +import android.content.SharedPreferences;
  import android.graphics.Color;

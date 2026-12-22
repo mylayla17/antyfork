@@ -1,0 +1,981 @@
+# Life Changer audit v2: BUG-03 WebGPU + BUG-04 DOMRect (0007)
+# Base: Chromium 159.0.8154.112 after 0001-0006. Separate patch on
+# purpose: 0002/0003/0004 hunks stay untouched (0004 was being edited
+# in parallel), and this can be renumbered if another audit v2 patch
+# takes 0007 first.
+# BUG-03: normalize all 36 GPUSupportedLimits fields (was 10), filter
+# adapter/device features per persona (host-clamped, remove-only),
+# validate requiredLimits against the clamped limits, normalize
+# subgroupMin/MaxSize, hide memory heaps / subgroup matrix configs /
+# vk driver version under a persona.
+# BUG-04: component-wise NoiseRect (+NoisePoint/NoiseSize) so size-only
+# and point-only APIs agree with full rects; rotated/skewed/flipped
+# getBoxQuads + convertPointFromNode noised; ResizeObserver
+# contentRect/contentBoxSize/borderBoxSize noised consistently
+# (devicePixelContentBoxSize stays integer-exact);
+# intersectionRatio derived from the noised rects it is read with.
+# Verified by applying to stock 159.0.8154.112 files after filtered
+# 0001-0006 and by standalone lc_persona tests. Not committed, not
+# built/run as part of this audit.
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index 78619dc..8d747d1 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -302,39 +302,107 @@ bool WebglExtensionHidden(const std::string& name) {
+   return false;
+ }
+ 
+-void NoiseRect(double* x, double* y, double* width, double* height) {
+-  if (!GetPersona().valid || !x || !y || !width || !height) {
++namespace {
++
++// One rect-noise delta in [-0.01, 0.01] CSS px from a hash.
++double RectDelta(uint64_t hash, int shift) {
++  return (static_cast<int>((hash >> shift) % 2001) - 1000) / 100000.0;
++}
++
++int64_t Quantize64(double value) {
++  return static_cast<int64_t>(std::llround(value * 64.0));
++}
++
++bool RectGeometryUsable(double x, double y, double width, double height) {
++  return std::isfinite(x) && std::isfinite(y) && std::isfinite(width) &&
++         std::isfinite(height) && x <= 1e7 && x >= -1e7 && y <= 1e7 &&
++         y >= -1e7 && width <= 1e7 && width >= 0 && height <= 1e7 &&
++         height >= 0;
++}
++
++// Low-tier preset families (same tiers as GetWebglCaps): Adreno 6xx,
++// Mali G52/G57/G68, Xclipse 530 and PowerVR GE8320.
++bool IsLowTierGpu(const std::string& gpu) {
++  if (Contains(gpu, "Adreno")) {
++    for (char c : gpu) {
++      if (c >= '0' && c <= '9') {
++        return c == '6';
++      }
++    }
++    return false;
++  }
++  if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    return Contains(gpu, "G52") || Contains(gpu, "G57") ||
++           Contains(gpu, "G68");
++  }
++  if (Contains(gpu, "Xclipse")) {
++    return Contains(gpu, "530");
++  }
++  return Contains(gpu, "PowerVR") || Contains(gpu, "IMG");
++}
++
++}  // namespace
++
++void NoisePoint(double* x, double* y) {
++  if (!GetPersona().valid || !x || !y || !std::isfinite(*x) ||
++      !std::isfinite(*y) || *x > 1e7 || *x < -1e7 || *y > 1e7 ||
++      *y < -1e7) {
+     return;
+   }
+-  // Empty rects (display:none, detached) stay exactly zero, and
+-  // non-finite or absurd geometry is never perturbed.
+-  if ((*width == 0 && *height == 0) || !std::isfinite(*x) ||
+-      !std::isfinite(*y) || !std::isfinite(*width) ||
+-      !std::isfinite(*height) || *x > 1e7 || *x < -1e7 || *y > 1e7 ||
+-      *y < -1e7 || *width > 1e7 || *width < 0 || *height > 1e7 ||
+-      *height < 0) {
++  // Keyed by the coordinate alone, so every rect/quad corner that
++  // shares an x (resp. y) shifts by the same dx (resp. dy) and
++  // alignment relations survive the noise.
++  // Quantize back to float: Blink geometry is float (gfx::RectF),
++  // and APIs that carry the same value as float (ResizeObserver
++  // sizes) must agree with the double DOMRect values exactly.
++  *x = static_cast<float>(
++      *x + RectDelta(NoiseHash(0x12ec7ull, Quantize64(*x), 0), 0));
++  *y = static_cast<float>(
++      *y + RectDelta(NoiseHash(0x12ec8ull, 0, Quantize64(*y)), 13));
++}
++
++void NoiseSize(double* width, double* height) {
++  if (!GetPersona().valid || !width || !height ||
++      !RectGeometryUsable(0, 0, *width, *height) ||
++      (*width == 0 && *height == 0)) {
+     return;
+   }
+-  // Quantize geometry to 1/64 px so the hash key is stable for the
+-  // same layout result, then derive one delta per component.
+-  int64_t qx = static_cast<int64_t>(std::llround(*x * 64.0));
+-  int64_t qy = static_cast<int64_t>(std::llround(*y * 64.0));
+-  int64_t qw = static_cast<int64_t>(std::llround(*width * 64.0));
+-  int64_t qh = static_cast<int64_t>(std::llround(*height * 64.0));
+-  uint64_t hash = NoiseHash(0x12ec7ull, qx * 1000003ll ^ qw,
+-                            qy * 1000003ll ^ qh);
+-  double* components[4] = {x, y, width, height};
+-  for (int i = 0; i < 4; ++i) {
+-    double delta =
+-        (static_cast<int>((hash >> (i * 13)) % 2001) - 1000) / 100000.0;
+-    // Width/height must never go negative.
+-    if (i >= 2 && *components[i] + delta < 0) {
++  // Keyed by the (width, height) pair alone, so a size reported
++  // without a position (ResizeObserver border/content box) gets
++  // exactly the width/height delta NoiseRect gives the same size.
++  const uint64_t hash =
++      NoiseHash(0x12ec9ull, Quantize64(*width), Quantize64(*height));
++  if (*width > 0) {
++    double delta = RectDelta(hash, 26);
++    if (*width + delta < 0) {
++      delta = -delta;
++    }
++    *width = static_cast<float>(*width + delta);
++  }
++  if (*height > 0) {
++    double delta = RectDelta(hash, 39);
++    if (*height + delta < 0) {
+       delta = -delta;
+     }
+-    *components[i] += delta;
++    *height = static_cast<float>(*height + delta);
+   }
+ }
+ 
++void NoiseRect(double* x, double* y, double* width, double* height) {
++  if (!GetPersona().valid || !x || !y || !width || !height) {
++    return;
++  }
++  // Empty rects (display:none, detached) stay exactly zero, and
++  // non-finite or absurd geometry is never perturbed. A zero width
++  // or height component stays exactly zero (NoiseSize guards it).
++  if ((*width == 0 && *height == 0) ||
++      !RectGeometryUsable(*x, *y, *width, *height)) {
++    return;
++  }
++  NoisePoint(x, y);
++  NoiseSize(width, height);
++}
++
+ std::string WebgpuVendor() {
+   const std::string& gpu = GetPersona().gpu;
+   if (Contains(gpu, "Adreno")) {
+@@ -378,6 +446,85 @@ std::string WebgpuArchitecture() {
+   return std::string();
+ }
+ 
++bool WebgpuFeatureHidden(const std::string& name) {
++  const Persona& persona = GetPersona();
++  if (!persona.valid || persona.gpu.empty() || WebgpuVendor().empty()) {
++    return false;
++  }
++  const std::string& gpu = persona.gpu;
++  // Never on the preset Android families: BC texture compression is
++  // desktop-only. Timestamp queries are a timing side channel.
++  // chromium-experimental-* and texture-compression-unaligned are
++  // non-standard and absent on stock release Android Chrome.
++  if (name == "texture-compression-bc" ||
++      name == "texture-compression-bc-sliced-3d" ||
++      name == "timestamp-query" ||
++      name == "chromium-experimental-timestamp-query-inside-passes" ||
++      name == "chromium-experimental-multi-draw-indirect" ||
++      name == "chromium-experimental-subgroup-matrix" ||
++      name == "chromium-experimental-sampling-resource-table" ||
++      name == "texture-compression-unaligned") {
++    return true;
++  }
++  // Conservative per-tier buckets for optional features (reporting
++  // only, host-clamped by construction: a feature is only ever
++  // removed, never added). Float32 filtering/blending and
++  // dual-source blending are kept only for the RDNA2-class
++  // Xclipse 920/940; the low tier also loses ASTC sliced-3D,
++  // texture-formats-tier2 and subgroup-size-control.
++  const bool xclipse_high =
++      Contains(gpu, "Xclipse") && !Contains(gpu, "530");
++  if ((name == "float32-filterable" || name == "float32-blendable" ||
++       name == "dual-source-blending") &&
++      !xclipse_high) {
++    return true;
++  }
++  if (IsLowTierGpu(gpu) &&
++      (name == "texture-compression-astc-sliced-3d" ||
++       name == "texture-formats-tier2" ||
++       name == "subgroup-size-control")) {
++    return true;
++  }
++  // Subgroup operations are not part of the PowerVR GE8320 bucket.
++  if ((name == "subgroups" || name == "subgroup-size-control") &&
++      (Contains(gpu, "PowerVR") || Contains(gpu, "IMG"))) {
++    return true;
++  }
++  return false;
++}
++
++void WebgpuSubgroupSizes(uint32_t* min_size, uint32_t* max_size) {
++  if (!min_size || !max_size || !GetPersona().valid ||
++      WebgpuVendor().empty()) {
++    return;
++  }
++  const std::string& gpu = GetPersona().gpu;
++  uint32_t bucket_min = 0;
++  uint32_t bucket_max = 0;
++  if (Contains(gpu, "Adreno")) {
++    bucket_min = bucket_max = 64;
++  } else if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    // Bifrost (G52) executes 4-wide, Valhall and newer 16-wide.
++    bucket_min = bucket_max = Contains(gpu, "G52") ? 4 : 16;
++  } else if (Contains(gpu, "Xclipse")) {
++    bucket_min = 32;
++    bucket_max = 64;
++  } else {  // PowerVR / IMG.
++    bucket_min = bucket_max = 32;
++  }
++  // Host-clamped like every other cap: never claim a wider subgroup
++  // than the real adapter, and keep a host 0 (no subgroups) at 0.
++  if (*min_size != 0 && *min_size > bucket_min) {
++    *min_size = bucket_min;
++  }
++  if (*max_size != 0 && *max_size > bucket_max) {
++    *max_size = bucket_max;
++  }
++  if (*max_size != 0 && *min_size > *max_size) {
++    *min_size = *max_size;
++  }
++}
++
+ int PixelNoiseDelta(uint64_t salt, int64_t x, int64_t y, int channel) {
+   if (channel < 0 || channel > 2) {
+     return 0;
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+index 7833c29..29e6a1e 100644
+--- a/base/lc_persona.h
++++ b/base/lc_persona.h
+@@ -174,10 +174,19 @@ BASE_EXPORT bool WebglExtensionHidden(const std::string& name);
+ // values. Deltas are at most 0.01 CSS px per component; layout is
+ // never touched, only the values handed to JS. Empty rects and an
+ // invalid persona are left exactly as stock.
++//
++// The deltas are component-wise, which is what makes the APIs that
++// report only part of a rect agree with the full-rect APIs: dx
++// depends only on x and dy only on y (NoisePoint, also used for
++// convertPointFromNode), and the width/height deltas depend only
++// on the (width, height) pair (NoiseSize, also used for
++// ResizeObserver box sizes). A zero width/height stays zero.
+ BASE_EXPORT void NoiseRect(double* x,
+                            double* y,
+                            double* width,
+                            double* height);
++BASE_EXPORT void NoisePoint(double* x, double* y);
++BASE_EXPORT void NoiseSize(double* width, double* height);
+ 
+ // WebGPU adapter identity in stock Dawn format: lowercase vendor
+ // ("qualcomm"/"arm"/"samsung"/"img-tec") and architecture bucket
+@@ -186,6 +195,21 @@ BASE_EXPORT void NoiseRect(double* x,
+ BASE_EXPORT std::string WebgpuVendor();
+ BASE_EXPORT std::string WebgpuArchitecture();
+ 
++// True for WebGPU features that must not be exposed for the preset
++// GPU (desktop BC compression, timestamp queries, non-standard
++// chromium-experimental features, and conservative per-tier buckets
++// for optional features). Hidden features disappear from both
++// adapter.features and device.features, and requestDevice rejects
++// them through the stock features_->Has check. Features are only
++// ever removed, never added, so the host remains the ceiling.
++BASE_EXPORT bool WebgpuFeatureHidden(const std::string& name);
++
++// Normalizes adapter.info subgroupMinSize/subgroupMaxSize to the
++// preset family bucket, host-clamped (min) like the other caps; a
++// host 0 stays 0. No-op without a valid, known-family persona.
++BASE_EXPORT void WebgpuSubgroupSizes(uint32_t* min_size,
++                                     uint32_t* max_size);
++
+ // Shared canvas/readPixels pixel delta in {-1, 0, +1} for semantic
+ // channel 0=R, 1=G, 2=B at absolute coordinate (x, y). One helper so
+ // the canvas encode, getImageData and readPixels paths cannot drift
+diff --git a/third_party/blink/renderer/core/dom/geometry_utils.cc b/third_party/blink/renderer/core/dom/geometry_utils.cc
+index c2e3df4..d92f506 100644
+--- a/third_party/blink/renderer/core/dom/geometry_utils.cc
++++ b/third_party/blink/renderer/core/dom/geometry_utils.cc
+@@ -297,45 +297,59 @@ void UpdateLayoutForGeometryNodes(const Node* source, const Node* target) {
+ 
+ // Life Changer rect noise for the GeometryUtils mixin, applied only
+ // at the web-facing entry points below (the LayoutObject overloads
+-// stay exact for internal callers). Only axis-aligned quads are
+-// noised, rebuilding the points from the NoiseRect result so a
+-// border-box quad agrees exactly with getBoundingClientRect for the
+-// same geometry; rotated/flipped quads and convertPointFromNode
+-// keep stock values (known residual: their exact geometry can still
+-// be read, but noising them independently would distort the shape /
+-// break point<->rect corner agreement). DOMQuadPoint::setX/setY
+-// invalidate the quad's bounds cache, so getBounds() stays in sync.
++// stay exact for internal callers).
++//
++// Every quad is noised through its axis-aligned bounds: the bounds
++// go through NoiseRect (so getBounds() agrees exactly with
++// getBoundingClientRect for the same border-box geometry), and
++// each point is mapped by the same translate + per-axis scale that
++// takes the stock bounds to the noised bounds. For an axis-aligned
++// quad this reproduces the NoiseRect corners exactly, flipped
++// quads keep their orientation, and rotated/skewed quads keep
++// their shape up to a per-axis scale of at most 0.01px over the
++// bounds size instead of leaking exact points. A zero-size axis
++// is translated only. DOMQuadPoint::setX/setY invalidate the
++// quad's bounds cache, so getBounds() stays in sync.
+ void LcNoiseQuad(DOMQuad* quad) {
+   if (!quad) {
+     return;
+   }
+-  double x1 = quad->p1()->x();
+-  double y1 = quad->p1()->y();
+-  double x2 = quad->p2()->x();
+-  double y2 = quad->p2()->y();
+-  double x3 = quad->p3()->x();
+-  double y3 = quad->p3()->y();
+-  double x4 = quad->p4()->x();
+-  double y4 = quad->p4()->y();
+-  if (x1 != x4 || x2 != x3 || y1 != y2 || y3 != y4) {
+-    return;  // Rotated or skewed.
+-  }
+-  double x = x1;
+-  double y = y1;
+-  double width = x3 - x1;
+-  double height = y3 - y1;
+-  if (width < 0 || height < 0) {
+-    return;  // Flipped.
++  double xs[4] = {quad->p1()->x(), quad->p2()->x(), quad->p3()->x(),
++                  quad->p4()->x()};
++  double ys[4] = {quad->p1()->y(), quad->p2()->y(), quad->p3()->y(),
++                  quad->p4()->y()};
++  double min_x = xs[0];
++  double max_x = xs[0];
++  double min_y = ys[0];
++  double max_y = ys[0];
++  for (int i = 1; i < 4; ++i) {
++    if (xs[i] < min_x) {
++      min_x = xs[i];
++    }
++    if (xs[i] > max_x) {
++      max_x = xs[i];
++    }
++    if (ys[i] < min_y) {
++      min_y = ys[i];
++    }
++    if (ys[i] > max_y) {
++      max_y = ys[i];
++    }
+   }
++  double x = min_x;
++  double y = min_y;
++  double width = max_x - min_x;
++  double height = max_y - min_y;
+   base::lc::NoiseRect(&x, &y, &width, &height);
+-  quad->p1()->setX(x);
+-  quad->p1()->setY(y);
+-  quad->p2()->setX(x + width);
+-  quad->p2()->setY(y);
+-  quad->p3()->setX(x + width);
+-  quad->p3()->setY(y + height);
+-  quad->p4()->setX(x);
+-  quad->p4()->setY(y + height);
++  const double scale_x =
++      (max_x > min_x && width > 0) ? width / (max_x - min_x) : 1.0;
++  const double scale_y =
++      (max_y > min_y && height > 0) ? height / (max_y - min_y) : 1.0;
++  DOMPoint* points[4] = {quad->p1(), quad->p2(), quad->p3(), quad->p4()};
++  for (int i = 0; i < 4; ++i) {
++    points[i]->setX(x + (xs[i] - min_x) * scale_x);
++    points[i]->setY(y + (ys[i] - min_y) * scale_y);
++  }
+ }
+ 
+ }  // namespace
+@@ -468,9 +482,22 @@ DOMPoint* ConvertPointFromNode(
+                                       exception_state)) {
+     return nullptr;
+   }
+-  return ConvertPointFromNode(DOMPoint::fromPoint(point), from_layout,
+-                              target_layout, GetFromBoxType(options),
+-                              GetToBoxType(options));
++  DOMPoint* result =
++      ConvertPointFromNode(DOMPoint::fromPoint(point), from_layout,
++                           target_layout, GetFromBoxType(options),
++                           GetToBoxType(options));
++  // Life Changer: without this, convertPointFromNode({0,0}, el)
++  // reads the exact border-box origin that getBoundingClientRect
++  // noises. NoisePoint shares its dx/dy with NoiseRect, so the
++  // converted top-left corner agrees with the noised rect corner.
++  if (result) {
++    double x = result->x();
++    double y = result->y();
++    base::lc::NoisePoint(&x, &y);
++    result->setX(x);
++    result->setY(y);
++  }
++  return result;
+ }
+ 
+ HeapVector<Member<DOMQuad>> GetBoxQuads(LayoutObject* layout_object,
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
+index 1df6b86..d1d191f 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.cc
+@@ -11,6 +11,63 @@
+ #include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
+ 
+ namespace blink {
++namespace {
++
++// Life Changer: the noised bounding/intersection rect pair exactly
++// as exposed to JS, computed in one place so boundingClientRect,
++// intersectionRect and intersectionRatio cannot drift apart. The
++// bounding rect gets the same NoiseRect as getBoundingClientRect.
++// A non-empty intersection is noised the same way (identical
++// geometry gets the identical delta, so fully-visible entries stay
++// self-consistent) and then clamped inside the noised bounding
++// rect. An empty/edge intersection keeps its exact stock value (an
++// all-zero rect for non-intersecting entries must stay zero).
++struct LcNoisedRects {
++  double bounding_x;
++  double bounding_y;
++  double bounding_width;
++  double bounding_height;
++  double intersection_x;
++  double intersection_y;
++  double intersection_width;
++  double intersection_height;
++};
++
++LcNoisedRects LcNoiseIntersection(const IntersectionGeometry& geometry) {
++  const gfx::RectF bounding = geometry.TargetRect();
++  LcNoisedRects result{bounding.x(), bounding.y(), bounding.width(),
++                       bounding.height(), 0, 0, 0, 0};
++  base::lc::NoiseRect(&result.bounding_x, &result.bounding_y,
++                      &result.bounding_width, &result.bounding_height);
++  const gfx::RectF rect = geometry.IntersectionRect();
++  result.intersection_x = rect.x();
++  result.intersection_y = rect.y();
++  result.intersection_width = rect.width();
++  result.intersection_height = rect.height();
++  if (rect.width() <= 0 || rect.height() <= 0) {
++    return result;
++  }
++  double x = rect.x();
++  double y = rect.y();
++  double width = rect.width();
++  double height = rect.height();
++  base::lc::NoiseRect(&x, &y, &width, &height);
++  const double left = std::max(x, result.bounding_x);
++  const double top = std::max(y, result.bounding_y);
++  const double right =
++      std::max(left, std::min(x + width,
++                              result.bounding_x + result.bounding_width));
++  const double bottom =
++      std::max(top, std::min(y + height,
++                             result.bounding_y + result.bounding_height));
++  result.intersection_x = left;
++  result.intersection_y = top;
++  result.intersection_width = right - left;
++  result.intersection_height = bottom - top;
++  return result;
++}
++
++}  // namespace
+ 
+ IntersectionObserverEntry::IntersectionObserverEntry(
+     const IntersectionGeometry& geometry,
+@@ -18,19 +75,44 @@ IntersectionObserverEntry::IntersectionObserverEntry(
+     Element* target)
+     : geometry_(geometry), time_(time), target_(target) {}
+ 
++double IntersectionObserverEntry::intersectionRatio() const {
++  const double stock_ratio = geometry_.IntersectionRatio();
++  if (!base::lc::GetPersona().valid || stock_ratio <= 0 ||
++      stock_ratio >= 1) {
++    // 0 (not intersecting / edge-only) and 1 (fully visible, or a
++    // zero-area target intersecting) are exact stock semantics and
++    // already agree with the noised rects.
++    return stock_ratio;
++  }
++  // Derive the ratio from the same noised rects JS can read, so
++  // intersectionRect area / boundingClientRect area reproduces it
++  // exactly instead of revealing the exact-geometry ratio. The
++  // fraction-of-root variant divides by the exact root rect, which
++  // rootBounds also reports exact. Threshold-crossing delivery
++  // timing still follows stock geometry.
++  const LcNoisedRects rects = LcNoiseIntersection(geometry_);
++  const double intersection_area =
++      rects.intersection_width * rects.intersection_height;
++  double denominator;
++  if (geometry_.ShouldTrackFractionOfRoot()) {
++    const gfx::RectF root = geometry_.RootRect();
++    denominator = static_cast<double>(root.width()) * root.height();
++  } else {
++    denominator = rects.bounding_width * rects.bounding_height;
++  }
++  if (denominator <= 0) {
++    return stock_ratio;
++  }
++  return std::clamp(intersection_area / denominator, 0.0, 1.0);
++}
++
+ DOMRectReadOnly* IntersectionObserverEntry::boundingClientRect() const {
+-  // Life Changer: same NoiseRect as getBoundingClientRect, so the
+-  // two agree for identical geometry. rootBounds below stays exact
+-  // (it must agree with innerWidth/innerHeight) and
+-  // intersectionRatio stays stock (derived from exact geometry; the
+-  // noised rects imply a ratio within ~0.01px of it).
+-  const gfx::RectF rect = geometry_.TargetRect();
+-  double x = rect.x();
+-  double y = rect.y();
+-  double width = rect.width();
+-  double height = rect.height();
+-  base::lc::NoiseRect(&x, &y, &width, &height);
+-  return DOMRectReadOnly::Create(x, y, width, height);
++  // rootBounds below stays exact (it must agree with
++  // innerWidth/innerHeight).
++  const LcNoisedRects rects = LcNoiseIntersection(geometry_);
++  return DOMRectReadOnly::Create(rects.bounding_x, rects.bounding_y,
++                                 rects.bounding_width,
++                                 rects.bounding_height);
+ }
+ 
+ DOMRectReadOnly* IntersectionObserverEntry::rootBounds() const {
+@@ -40,31 +122,11 @@ DOMRectReadOnly* IntersectionObserverEntry::rootBounds() const {
+ }
+ 
+ DOMRectReadOnly* IntersectionObserverEntry::intersectionRect() const {
+-  const gfx::RectF rect = geometry_.IntersectionRect();
+-  if (rect.width() <= 0 || rect.height() <= 0) {
+-    // Empty/edge intersection keeps its exact stock value (an
+-    // all-zero rect for non-intersecting entries must stay zero).
+-    return DOMRectReadOnly::FromRectF(rect);
+-  }
+-  // Noise both rects (identical geometry gets the identical delta,
+-  // so fully-visible entries stay self-consistent), then clamp the
+-  // intersection edges inside the noised bounding rect.
+-  const gfx::RectF bounding = geometry_.TargetRect();
+-  double bx = bounding.x();
+-  double by = bounding.y();
+-  double bw = bounding.width();
+-  double bh = bounding.height();
+-  base::lc::NoiseRect(&bx, &by, &bw, &bh);
+-  double x = rect.x();
+-  double y = rect.y();
+-  double width = rect.width();
+-  double height = rect.height();
+-  base::lc::NoiseRect(&x, &y, &width, &height);
+-  const double left = std::max(x, bx);
+-  const double top = std::max(y, by);
+-  const double right = std::max(left, std::min(x + width, bx + bw));
+-  const double bottom = std::max(top, std::min(y + height, by + bh));
+-  return DOMRectReadOnly::Create(left, top, right - left, bottom - top);
++  const LcNoisedRects rects = LcNoiseIntersection(geometry_);
++  return DOMRectReadOnly::Create(rects.intersection_x,
++                                 rects.intersection_y,
++                                 rects.intersection_width,
++                                 rects.intersection_height);
+ }
+ 
+ void IntersectionObserverEntry::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h
+index d2b5574..e08c081 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h
+@@ -27,7 +27,7 @@ class CORE_EXPORT IntersectionObserverEntry final : public ScriptWrappable {
+ 
+   // IDL interface
+   double time() const { return time_; }
+-  double intersectionRatio() const { return geometry_.IntersectionRatio(); }
++  double intersectionRatio() const;
+   DOMRectReadOnly* boundingClientRect() const;
+   DOMRectReadOnly* rootBounds() const;
+   DOMRectReadOnly* intersectionRect() const;
+diff --git a/third_party/blink/renderer/core/resize_observer/resize_observer_entry.cc b/third_party/blink/renderer/core/resize_observer/resize_observer_entry.cc
+index b378a93..76c05f2 100644
+--- a/third_party/blink/renderer/core/resize_observer/resize_observer_entry.cc
++++ b/third_party/blink/renderer/core/resize_observer/resize_observer_entry.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
+ 
++#include "base/lc_persona.h"
+ #include "third_party/blink/renderer/bindings/core/v8/frozen_array.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
+@@ -75,6 +76,50 @@ void ResizeObserverEntry::PopulateFromLayoutBox(
+       ResizeObserverUtilities::ComputeZoomAdjustedBox(
+           ResizeObserverBoxOptions::kDevicePixelContentBox, layout_box, style);
+ 
++  // Life Changer rect noise: without it, contentRect/contentBoxSize
++  // and borderBoxSize read the exact content/border sizes that
++  // getBoundingClientRect noises. Only the content rect's
++  // width/height are noised (its x/y are the border widths, which
++  // computed style already reports exact, and are exactly 0 for a
++  // borderless element), and contentBoxSize is derived from the
++  // noised width/height (swapped in vertical writing modes, where
++  // inline is the physical height), so the two agree exactly.
++  // borderBoxSize goes through NoiseSize on the physical size,
++  // whose width/height deltas are the ones NoiseRect gives the
++  // same size, so it agrees with getBoundingClientRect's
++  // width/height. devicePixelContentBoxSize stays exact: it is an
++  // integer device-pixel size by spec, and its quantization
++  // already hides sub-device-pixel geometry.
++  {
++    double width = content_rect_->width();
++    double height = content_rect_->height();
++    base::lc::NoiseSize(&width, &height);
++    content_rect_ = DOMRectReadOnly::Create(content_rect_->x(),
++                                            content_rect_->y(), width,
++                                            height);
++    if (style.IsHorizontalWritingMode()) {
++      content_box = gfx::SizeF(static_cast<float>(width),
++                               static_cast<float>(height));
++    } else {
++      content_box = gfx::SizeF(static_cast<float>(height),
++                               static_cast<float>(width));
++    }
++    double border_width = style.IsHorizontalWritingMode()
++                              ? border_box.width()
++                              : border_box.height();
++    double border_height = style.IsHorizontalWritingMode()
++                               ? border_box.height()
++                               : border_box.width();
++    base::lc::NoiseSize(&border_width, &border_height);
++    if (style.IsHorizontalWritingMode()) {
++      border_box = gfx::SizeF(static_cast<float>(border_width),
++                              static_cast<float>(border_height));
++    } else {
++      border_box = gfx::SizeF(static_cast<float>(border_height),
++                              static_cast<float>(border_width));
++    }
++  }
++
+   content_box_size.push_back(
+       ResizeObserverSize::Create(content_box.width(), content_box.height()));
+   border_box_size.push_back(
+@@ -94,9 +139,14 @@ void ResizeObserverEntry::PopulateFromSVGChild(
+   if (!svg_graphics_element)
+     return;
+   const gfx::SizeF bounding_box_size = svg_graphics_element->GetBBox().size();
+-  content_rect_ = DOMRectReadOnly::FromRectF(gfx::RectF(bounding_box_size));
+-  ResizeObserverSize* size = ResizeObserverSize::Create(
+-      bounding_box_size.width(), bounding_box_size.height());
++  // Life Changer: same NoiseSize as the layout-box path, so
++  // contentRect, contentBoxSize and borderBoxSize agree. The
++  // content rect origin stays exactly (0, 0) as in stock.
++  double width = bounding_box_size.width();
++  double height = bounding_box_size.height();
++  base::lc::NoiseSize(&width, &height);
++  content_rect_ = DOMRectReadOnly::Create(0, 0, width, height);
++  ResizeObserverSize* size = ResizeObserverSize::Create(width, height);
+   content_box_size.push_back(size);
+   border_box_size.push_back(size);
+   const ComputedStyle& style = layout_object.Style();
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index 98d1e62..f8b31e7 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -33,6 +33,92 @@ namespace blink {
+ 
+ namespace {
+ 
++// Life Changer: returns an error message when a requiredLimits entry
++// asks for more than the persona-clamped adapter limits report, or
++// an empty string when every entry is within them. Without this,
++// Dawn validates requiredLimits against the real adapter, so a site
++// could binary-probe the host limits that adapter.limits hides by
++// watching requestDevice succeed or reject. Undefined entries were
++// not requested. Alignments invert: a smaller required alignment
++// is the stronger request.
++String LcRequiredLimitsError(
++    const GPUSupportedLimits::ComboLimits& required,
++    const GPUSupportedLimits* supported) {
++  String message;
++  auto check32 = [&message](const char* name, uint32_t value,
++                            uint32_t limit) {
++    if (value == wgpu::kLimitU32Undefined || value <= limit) {
++      return false;
++    }
++    message = Format(
++        "Required {} limit ({}) exceeds the supported limit ({}).",
++        name, value, limit);
++    return true;
++  };
++  auto check64 = [&message](const char* name, uint64_t value,
++                            uint64_t limit) {
++    if (value == wgpu::kLimitU64Undefined || value <= limit) {
++      return false;
++    }
++    message = Format(
++        "Required {} limit ({}) exceeds the supported limit ({}).",
++        name, value, limit);
++    return true;
++  };
++  auto check_align = [&message](const char* name, uint32_t value,
++                                uint32_t limit) {
++    if (value == wgpu::kLimitU32Undefined || value >= limit) {
++      return false;
++    }
++    message = Format(
++        "Required {} limit ({}) is smaller than the supported "
++        "alignment ({}).",
++        name, value, limit);
++    return true;
++  };
++#define LC_CHECK_LIMIT(check, name)                     \
++    if (check(#name, required.name, supported->name())) \
++      return message
++  LC_CHECK_LIMIT(check32, maxTextureDimension1D);
++  LC_CHECK_LIMIT(check32, maxTextureDimension2D);
++  LC_CHECK_LIMIT(check32, maxTextureDimension3D);
++  LC_CHECK_LIMIT(check32, maxTextureArrayLayers);
++  LC_CHECK_LIMIT(check32, maxBindGroups);
++  LC_CHECK_LIMIT(check32, maxBindGroupsPlusVertexBuffers);
++  LC_CHECK_LIMIT(check32, maxBindingsPerBindGroup);
++  LC_CHECK_LIMIT(check32, maxDynamicUniformBuffersPerPipelineLayout);
++  LC_CHECK_LIMIT(check32, maxDynamicStorageBuffersPerPipelineLayout);
++  LC_CHECK_LIMIT(check32, maxSampledTexturesPerShaderStage);
++  LC_CHECK_LIMIT(check32, maxSamplersPerShaderStage);
++  LC_CHECK_LIMIT(check32, maxStorageBuffersPerShaderStage);
++  LC_CHECK_LIMIT(check32, maxStorageTexturesPerShaderStage);
++  LC_CHECK_LIMIT(check32, maxUniformBuffersPerShaderStage);
++  LC_CHECK_LIMIT(check32, maxVertexBuffers);
++  LC_CHECK_LIMIT(check32, maxVertexAttributes);
++  LC_CHECK_LIMIT(check32, maxVertexBufferArrayStride);
++  LC_CHECK_LIMIT(check32, maxInterStageShaderVariables);
++  LC_CHECK_LIMIT(check32, maxColorAttachments);
++  LC_CHECK_LIMIT(check32, maxColorAttachmentBytesPerSample);
++  LC_CHECK_LIMIT(check32, maxComputeWorkgroupStorageSize);
++  LC_CHECK_LIMIT(check32, maxComputeInvocationsPerWorkgroup);
++  LC_CHECK_LIMIT(check32, maxComputeWorkgroupSizeX);
++  LC_CHECK_LIMIT(check32, maxComputeWorkgroupSizeY);
++  LC_CHECK_LIMIT(check32, maxComputeWorkgroupSizeZ);
++  LC_CHECK_LIMIT(check32, maxComputeWorkgroupsPerDimension);
++  LC_CHECK_LIMIT(check32, maxStorageBuffersInFragmentStage);
++  LC_CHECK_LIMIT(check32, maxStorageTexturesInFragmentStage);
++  LC_CHECK_LIMIT(check32, maxStorageBuffersInVertexStage);
++  LC_CHECK_LIMIT(check32, maxStorageTexturesInVertexStage);
++  LC_CHECK_LIMIT(check32, maxImmediateSize);
++  LC_CHECK_LIMIT(check64, maxUniformBufferBindingSize);
++  LC_CHECK_LIMIT(check64, maxStorageBufferBindingSize);
++  LC_CHECK_LIMIT(check64, maxBufferSize);
++  LC_CHECK_LIMIT(check_align, minUniformBufferOffsetAlignment);
++  LC_CHECK_LIMIT(check_align, minStorageBufferOffsetAlignment);
++#undef LC_CHECK_LIMIT
++  return String();
++}
++
+ GPUSupportedFeatures* MakeFeatureNameSet(wgpu::Adapter adapter) {
+   GPUSupportedFeatures* features = MakeGarbageCollected<GPUSupportedFeatures>();
+   DCHECK(features->FeatureNameSet().empty());
+@@ -137,6 +223,18 @@ GPUAdapter::GPUAdapter(
+   }
+   subgroup_min_size_ = info.subgroupMinSize;
+   subgroup_max_size_ = info.subgroupMaxSize;
++  // Life Changer: subgroup sizes are exposed in adapter.info
++  // without any developer-features gate and are a direct host
++  // family tell (Adreno 64 vs Mali 16); normalize to the preset
++  // bucket, host-clamped. The Vulkan driver version (developer
++  // features only) is host identity, like device/description.
++  base::lc::WebgpuSubgroupSizes(&subgroup_min_size_,
++                                &subgroup_max_size_);
++  if (base::lc::GetPersona().valid &&
++      !base::lc::WebgpuVendor().empty()) {
++    vk_driver_version_ = std::nullopt;
++    d3d_shader_model_ = std::nullopt;
++  }
+   power_preference_ = powerProperties.powerPreference;
+ 
+   features_ = MakeFeatureNameSet(GetHandle());
+@@ -169,7 +267,15 @@ GPUAdapterInfo* GPUAdapter::CreateAdapterInfoForAdapter() {
+     const auto memory_heaps_span =
+         UNSAFE_BUFFERS(base::span<const wgpu::MemoryHeapInfo>(
+             memory_heaps_.heapInfo, memory_heaps_.heapCount));
++    // Life Changer: memory heap sizes are host RAM/GPU identity;
++    // report none under a persona (developer features only, but
++    // the same rule as device/description/driver above).
++    const bool lc_hide_heaps = base::lc::GetPersona().valid &&
++                               !base::lc::WebgpuVendor().empty();
+     for (const auto& m : memory_heaps_span) {
++      if (lc_hide_heaps) {
++        break;
++      }
+       info->AppendMemoryHeapInfo(MakeGarbageCollected<GPUMemoryHeapInfo>(m));
+     }
+   } else {
+@@ -183,7 +289,15 @@ GPUAdapterInfo* GPUAdapter::CreateAdapterInfoForAdapter() {
+       UNSAFE_BUFFERS(base::span<const wgpu::SubgroupMatrixConfig>(
+           subgroup_matrix_configs_.configs,
+           subgroup_matrix_configs_.configCount));
++  // Life Changer: subgroup matrix configs belong to the hidden
++  // chromium-experimental-subgroup-matrix feature; exposing the
++  // configs while hiding the feature would leak the host anyway.
++  const bool lc_hide_matrix = base::lc::GetPersona().valid &&
++                              !base::lc::WebgpuVendor().empty();
+   for (const auto& c : subgroup_matrix_configs_span) {
++    if (lc_hide_matrix) {
++      break;
++    }
+     info->AppendSubgroupMatrixConfig(
+         MakeGarbageCollected<GPUSubgroupMatrixConfig>(c));
+   }
+@@ -289,6 +403,20 @@ ScriptPromise<GPUDevice> GPUAdapter::requestDevice(
+                                       descriptor->requiredLimits(), resolver)) {
+       return promise;
+     }
++    // Life Changer: validate against the persona-clamped limits
++    // adapter.limits reports, not only against the real adapter
++    // in Dawn (see LcRequiredLimitsError). Unknown-family personas
++    // keep the stock Dawn-only validation.
++    if (base::lc::GetPersona().valid &&
++        !base::lc::WebgpuVendor().empty()) {
++      const String lc_error =
++          LcRequiredLimitsError(required_limits, limits_.Get());
++      if (!lc_error.empty()) {
++        resolver->RejectWithDOMException(
++            DOMExceptionCode::kOperationError, lc_error);
++        return promise;
++      }
++    }
+   }
+ 
+   // Use a set to prevent duplicate features.
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_features.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_features.cc
+index 7726246..32f14c4 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_features.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_features.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_features.h"
+ 
++#include "base/lc_persona.h"
++
+ namespace blink {
+ 
+ std::optional<V8GPUFeatureName::Enum> GPUSupportedFeatures::ToV8FeatureNameEnum(
+@@ -91,6 +93,16 @@ GPUSupportedFeatures::GPUSupportedFeatures(
+ }
+ 
+ void GPUSupportedFeatures::AddFeatureName(const V8GPUFeatureName feature_name) {
++  // Life Changer: this is the single entry point for both
++  // adapter.features (MakeFeatureNameSet) and device.features
++  // (the SupportedFeatures constructor), so filtering here keeps
++  // the two in agreement and makes requestDevice reject a hidden
++  // feature through its stock features_->Has check. AsStringView
++  // is the IDL name ("texture-compression-bc", ...).
++  if (base::lc::WebgpuFeatureHidden(
++          std::string(feature_name.AsStringView()))) {
++    return;
++  }
+   // features_ and features_bitset_ must be kept synched.
+   features_.insert(feature_name.AsString());
+   features_bitset_.set(static_cast<size_t>(feature_name.AsEnum()));
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+index 4ee2a83..7ebc8b0 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_supported_limits.cc
+@@ -82,11 +82,23 @@ void GPUSupportedLimits::ClampLimitsForPersona(ComboLimits* limits) {
+   if (!limits || !base::lc::GetWebglCaps(&lc_caps)) {
+     return;
+   }
++  // Every field of SUPPORTED_LIMITS is normalized, not just the
++  // texture/buffer ones: any field left at the host value is a
++  // host-model fingerprint that can contradict the preset GPU.
++  // Bucket values are the WebGPU guaranteed-minimum limits, except
++  // the family buckets already carried by WebglCaps (texture size,
++  // array layers, color attachments, compute storage). The host is
++  // always the ceiling (min), so a site can never allocate beyond
++  // the real adapter; the undefined sentinel counts as "above the
++  // bucket", while a real host 0 (e.g. a compatibility-mode vertex
++  // storage limit) stays 0 instead of being inflated to the bucket.
+   auto lc_clamp = [](uint32_t host, uint32_t preset) {
+-    return host != 0 && host < preset ? host : preset;
++    return host != wgpu::kLimitU32Undefined && host < preset ? host
++                                                              : preset;
+   };
+   auto lc_clamp64 = [](uint64_t host, uint64_t preset) {
+-    return host != 0 && host < preset ? host : preset;
++    return host != wgpu::kLimitU64Undefined && host < preset ? host
++                                                              : preset;
+   };
+   limits->maxTextureDimension1D = lc_clamp(
+       limits->maxTextureDimension1D,
+@@ -99,17 +111,32 @@ void GPUSupportedLimits::ClampLimitsForPersona(ComboLimits* limits) {
+   limits->maxTextureArrayLayers = lc_clamp(
+       limits->maxTextureArrayLayers,
+       static_cast<uint32_t>(lc_caps.max_array_texture_layers));
+-  limits->maxColorAttachments = lc_clamp(
+-      limits->maxColorAttachments,
+-      static_cast<uint32_t>(lc_caps.max_color_attachments));
+-  limits->maxComputeWorkgroupStorageSize = lc_clamp(
+-      limits->maxComputeWorkgroupStorageSize,
+-      static_cast<uint32_t>(lc_caps.max_compute_workgroup_storage_size));
+-  limits->maxBufferSize = lc_clamp64(limits->maxBufferSize, 268435456ull);
+-  limits->maxStorageBufferBindingSize =
+-      lc_clamp64(limits->maxStorageBufferBindingSize, 134217728ull);
++  limits->maxBindGroups = lc_clamp(limits->maxBindGroups, 4u);
++  limits->maxBindGroupsPlusVertexBuffers =
++      lc_clamp(limits->maxBindGroupsPlusVertexBuffers, 24u);
++  limits->maxBindingsPerBindGroup =
++      lc_clamp(limits->maxBindingsPerBindGroup, 1000u);
++  limits->maxDynamicUniformBuffersPerPipelineLayout = lc_clamp(
++      limits->maxDynamicUniformBuffersPerPipelineLayout, 8u);
++  limits->maxDynamicStorageBuffersPerPipelineLayout = lc_clamp(
++      limits->maxDynamicStorageBuffersPerPipelineLayout, 4u);
++  limits->maxSampledTexturesPerShaderStage =
++      lc_clamp(limits->maxSampledTexturesPerShaderStage, 16u);
++  limits->maxSamplersPerShaderStage =
++      lc_clamp(limits->maxSamplersPerShaderStage, 16u);
++  limits->maxStorageBuffersPerShaderStage =
++      lc_clamp(limits->maxStorageBuffersPerShaderStage, 8u);
++  limits->maxStorageTexturesPerShaderStage =
++      lc_clamp(limits->maxStorageTexturesPerShaderStage, 4u);
++  limits->maxUniformBuffersPerShaderStage =
++      lc_clamp(limits->maxUniformBuffersPerShaderStage, 12u);
+   limits->maxUniformBufferBindingSize =
+       lc_clamp64(limits->maxUniformBufferBindingSize, 65536ull);
++  limits->maxStorageBufferBindingSize =
++      lc_clamp64(limits->maxStorageBufferBindingSize, 134217728ull);
++  // Alignments normalize upward to 256: reporting a stricter
++  // alignment than the host is always safe for allocation, and
++  // 64/128-byte host alignments are a family tell.
+   if (limits->minUniformBufferOffsetAlignment < 256 ||
+       limits->minUniformBufferOffsetAlignment ==
+           wgpu::kLimitU32Undefined) {
+@@ -120,6 +147,43 @@ void GPUSupportedLimits::ClampLimitsForPersona(ComboLimits* limits) {
+           wgpu::kLimitU32Undefined) {
+     limits->minStorageBufferOffsetAlignment = 256;
+   }
++  limits->maxVertexBuffers = lc_clamp(limits->maxVertexBuffers, 8u);
++  limits->maxBufferSize = lc_clamp64(limits->maxBufferSize, 268435456ull);
++  limits->maxVertexAttributes =
++      lc_clamp(limits->maxVertexAttributes, 16u);
++  limits->maxVertexBufferArrayStride =
++      lc_clamp(limits->maxVertexBufferArrayStride, 2048u);
++  limits->maxInterStageShaderVariables =
++      lc_clamp(limits->maxInterStageShaderVariables, 16u);
++  limits->maxColorAttachments = lc_clamp(
++      limits->maxColorAttachments,
++      static_cast<uint32_t>(lc_caps.max_color_attachments));
++  limits->maxColorAttachmentBytesPerSample =
++      lc_clamp(limits->maxColorAttachmentBytesPerSample, 32u);
++  limits->maxComputeWorkgroupStorageSize = lc_clamp(
++      limits->maxComputeWorkgroupStorageSize,
++      static_cast<uint32_t>(lc_caps.max_compute_workgroup_storage_size));
++  limits->maxComputeInvocationsPerWorkgroup =
++      lc_clamp(limits->maxComputeInvocationsPerWorkgroup, 256u);
++  limits->maxComputeWorkgroupSizeX =
++      lc_clamp(limits->maxComputeWorkgroupSizeX, 256u);
++  limits->maxComputeWorkgroupSizeY =
++      lc_clamp(limits->maxComputeWorkgroupSizeY, 256u);
++  limits->maxComputeWorkgroupSizeZ =
++      lc_clamp(limits->maxComputeWorkgroupSizeZ, 64u);
++  limits->maxComputeWorkgroupsPerDimension =
++      lc_clamp(limits->maxComputeWorkgroupsPerDimension, 65535u);
++  // Compatibility-mode stage limits get the per-shader-stage bucket;
++  // a host 0 (compatibility vertex stage) is preserved by lc_clamp.
++  limits->maxStorageBuffersInFragmentStage =
++      lc_clamp(limits->maxStorageBuffersInFragmentStage, 8u);
++  limits->maxStorageTexturesInFragmentStage =
++      lc_clamp(limits->maxStorageTexturesInFragmentStage, 4u);
++  limits->maxStorageBuffersInVertexStage =
++      lc_clamp(limits->maxStorageBuffersInVertexStage, 8u);
++  limits->maxStorageTexturesInVertexStage =
++      lc_clamp(limits->maxStorageTexturesInVertexStage, 4u);
++  limits->maxImmediateSize = lc_clamp(limits->maxImmediateSize, 64u);
+ }
+ 
+ // static

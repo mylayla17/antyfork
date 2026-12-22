@@ -1,0 +1,65 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index d192eb1..296fadb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -968,6 +968,9 @@ public class LcProfileManagerActivity extends Activity {
+         try {
+             double lat = Double.parseDouble(latText);
+             double lon = Double.parseDouble(lonText);
++            if (!Double.isFinite(lat) || !Double.isFinite(lon)) {
++                throw new NumberFormatException("geo not finite");
++            }
+             if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+                 throw new NumberFormatException("range");
+             }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index 7d81115..39d83a0 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -946,7 +946,7 @@ public final class LcProfiles {
+     public static final String ACTION_RESTART =
+             "id.lifechanger.action.RESTART";
+     public static final String EXTRA_RESTART_GEN = "lc_restart_gen";
+-    private static final long RESTART_TTL_MS = 120_000L;
++    private static final long RESTART_TTL_MS = 7_200_000L;
+     private static final int RESTART_REQUEST_CODE = 0x4c43;
+ 
+     private static PendingIntent restartPendingIntent(
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+index d63d32f..9ab0592 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+@@ -525,6 +525,15 @@ final class LcProxyForwarder {
+ 
+     private Socket openHttpProxy() throws IOException {
+         Socket socket = new Socket();
++        try {
++            return openHttpProxyLocked(socket);
++        } catch (IOException | RuntimeException e) {
++            try { socket.close(); } catch (IOException ignored) {}
++            throw e;
++        }
++    }
++
++    private Socket openHttpProxyLocked(Socket socket) throws IOException {
+         socket.setTcpNoDelay(true);
+         socket.connect(new InetSocketAddress(mHost, mPort),
+                 CONNECT_TIMEOUT_MS);
+@@ -546,6 +555,17 @@ final class LcProxyForwarder {
+     private Socket openSocks5(String targetHost, int targetPort,
+             String user, String pass) throws IOException {
+         Socket socket = new Socket();
++        try {
++            return openSocks5Locked(socket, targetHost, targetPort,
++                    user, pass);
++        } catch (IOException | RuntimeException e) {
++            try { socket.close(); } catch (IOException ignored) {}
++            throw e;
++        }
++    }
++
++    private Socket openSocks5Locked(Socket socket, String targetHost,
++            int targetPort, String user, String pass) throws IOException {
+         socket.setTcpNoDelay(true);
+         socket.connect(new InetSocketAddress(mHost, mPort),
+                 CONNECT_TIMEOUT_MS);
