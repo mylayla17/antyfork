@@ -684,7 +684,7 @@ index 45fea3a..c4293aa 100644
                  JSONObject scenario = findScenario(name);
                  if (scenario == null) {
                      respond(socket, 404,
-@@ -283,21 +427,164 @@ public final class LcLocalApi {
+@@ -283,21 +427,162 @@ public final class LcLocalApi {
                              "{\"error\":\"profile not found\"}");
                      return;
                  }
@@ -715,8 +715,6 @@ index 45fea3a..c4293aa 100644
 -                respond(socket, 404, "{\"error\":\"unknown endpoint\"}");
 +                respond(socket, 405, "{\"error\":\"method not allowed\"}");
              }
-+        } catch (HttpError e) {
-+            throw e;
          } catch (Exception e) {
              respond(socket, 400, "{\"error\":\"bad request\"}");
          }
@@ -857,7 +855,7 @@ index 45fea3a..c4293aa 100644
      private static LcProfiles.Profile findProfile(String id) {
          if (!LcProfiles.isValidId(id)) return null;
          for (LcProfiles.Profile p : LcProfiles.load(sContext)) {
-@@ -307,8 +594,8 @@ public final class LcLocalApi {
+@@ -307,8 +592,8 @@ public final class LcLocalApi {
      }
  
      private static JSONObject findScenario(String name) {
@@ -868,7 +866,7 @@ index 45fea3a..c4293aa 100644
          for (int i = 0; i < scenarios.length(); i++) {
              JSONObject s = scenarios.optJSONObject(i);
              if (s != null && name.equals(s.optString("name", ""))) {
-@@ -318,25 +605,38 @@ public final class LcLocalApi {
+@@ -318,25 +603,38 @@ public final class LcLocalApi {
          return null;
      }
  
@@ -916,7 +914,7 @@ index 45fea3a..c4293aa 100644
              }
          }
          return result[0];
-@@ -350,12 +650,23 @@ public final class LcLocalApi {
+@@ -350,12 +648,23 @@ public final class LcLocalApi {
      }
  
      private static void respond(Socket socket, int status, String json)
