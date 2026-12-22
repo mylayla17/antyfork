@@ -96,6 +96,111 @@ def walk(node, scopes, issues, fname):
         _walk_children(child, scopes, issues, fname)
 
 
+# Hierarki exception yang dikenal harness. Catch checked exception yang
+# tidak pernah terlempar dari try adalah error compile Java (run #11:
+# catch (HttpError) di blok dispatch LcLocalApi, padahal tidak ada
+# throw HttpError dan tidak ada method throws HttpError/Exception di
+# try itu). Catch Exception/Throwable/RuntimeException selalu legal,
+# jadi rule never-thrown hanya untuk exception checked yang didefinisikan
+# lokal di file yang sama, yang throws-nya bisa dibuktikan dari file ini.
+_KNOWN_PARENTS = {
+    'Exception': 'Throwable', 'RuntimeException': 'Exception',
+    'IOException': 'Exception', 'InterruptedException': 'Exception',
+    'SocketTimeoutException': 'IOException',
+    'NumberFormatException': 'RuntimeException',
+    'RejectedExecutionException': 'RuntimeException',
+    'IllegalArgumentException': 'RuntimeException',
+    'IllegalStateException': 'RuntimeException',
+    'NullPointerException': 'RuntimeException',
+    'ClassCastException': 'RuntimeException',
+    'UnsupportedOperationException': 'RuntimeException',
+}
+
+
+def _ancestors(name, parents):
+    seen, cur = set(), parents.get(name)
+    while cur and cur not in seen:
+        seen.add(cur)
+        cur = parents.get(cur)
+    return seen
+
+
+def _iter_nodes(items, skip_lambda=False):
+    if isinstance(items, list):
+        for c in items:
+            yield from _iter_nodes(c, skip_lambda)
+    elif isinstance(items, T.Node):
+        if skip_lambda and isinstance(items, T.LambdaExpression):
+            return
+        yield items
+        for child in items.children if hasattr(items, 'children') else []:
+            yield from _iter_nodes(child, skip_lambda)
+
+
+def audit_catches(cu, fname):
+    """Catch checked lokal never-thrown, unreachable, multi-catch subclass."""
+    issues = []
+    parents = dict(_KNOWN_PARENTS)
+    local = set()
+    for _, node in cu.filter(T.ClassDeclaration):
+        if node.extends is not None:
+            parents[node.name] = node.extends.name
+            local.add(node.name)
+    checked_local = {
+        n for n in local
+        if 'Exception' in _ancestors(n, parents)
+        and 'RuntimeException' not in _ancestors(n, parents)
+    }
+    method_throws = {}
+    for _, node in cu.filter(T.MethodDeclaration):
+        method_throws.setdefault(node.name, set()).update(node.throws or [])
+    for _, node in cu.filter(T.TryStatement):
+        line = node.position.line if node.position else 0
+        catch_types = [list(c.parameter.types or [])
+                       for c in (node.catches or []) if c.parameter]
+        for types in catch_types:
+            for a in types:
+                for b in types:
+                    if a != b and a in _ancestors(b, parents):
+                        issues.append(
+                            f"{fname} MULTICATCH_SUBCLASS {b} subclass "
+                            f"{a} line {line}")
+        flat = [(ci, t) for ci, types in enumerate(catch_types)
+                for t in types]
+        for i, (ci, earlier) in enumerate(flat):
+            for cj, later in flat[i + 1:]:
+                if ci != cj and (earlier == later
+                                 or earlier in _ancestors(later, parents)):
+                    issues.append(
+                        f"{fname} UNREACHABLE_CATCH {later} sesudah "
+                        f"{earlier} line {line}")
+        wanted = [t for _, t in flat if t in checked_local]
+        if not wanted:
+            continue
+        thrown, invoked = set(), set()
+        for sub in _iter_nodes(node.block, skip_lambda=True):
+            if isinstance(sub, T.ThrowStatement):
+                for created in _iter_nodes(sub.expression):
+                    if isinstance(created, T.ClassCreator):
+                        thrown.add(created.type.name)
+            elif isinstance(sub, T.MethodInvocation):
+                invoked.add(sub.member)
+        declared = set()
+        for name in invoked:
+            declared.update(method_throws.get(name, ()))
+        for t in wanted:
+            can_throw = (
+                any(x == t or t in _ancestors(x, parents) for x in thrown)
+                or any(x == t or x in _ancestors(t, parents)
+                       for x in declared))
+            if not can_throw:
+                issues.append(
+                    f"{fname} CATCH_NEVER_THROWN {t} line {line} "
+                    f"(tidak ada throw {t} / method throws {t} atau "
+                    f"superclass-nya di try)")
+    return issues
+
+
 def collect_java(argv):
     """Kembalikan (daftar Path .java, daftar pesan error argumen)."""
     if not argv:
@@ -127,6 +232,7 @@ def audit_file(f):
     except Exception as e:  # parse gagal = temuan, bukan crash diam-diam
         return [f"{f.name} PARSE_ERROR {type(e).__name__}: {e}"]
     walk(cu, [], issues, f.name)
+    issues.extend(audit_catches(cu, f.name))
     # unused imports: name appears in code outside import lines, comments, and string literals
     raw_body = '\n'.join(l for l in src.split('\n') if not l.startswith('import '))
     _strip_re = re.compile(
