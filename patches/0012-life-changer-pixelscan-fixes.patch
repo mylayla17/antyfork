@@ -1,0 +1,2310 @@
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index ef7f7ef..ed99ac2 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -40,9 +40,10 @@ Persona ParsePersona() {
+       command_line->GetSwitchValueASCII("lc-persona"), ";",
+       KEEP_WHITESPACE, SPLIT_WANT_ALL);
+   // 15 fields: original. 17: plus lat/lon. 19: plus DNS mode and
+-  // DoH template. Older senders keep working.
++  // DoH template. 20: plus extras (gpu_is_host, webrtc_no_udp,
++  // proxy_broken). Older senders keep working.
+   if ((fields.size() != 15 && fields.size() != 17 &&
+-       fields.size() != 19) ||
++       fields.size() != 19 && fields.size() != 20) ||
+       fields[0] != "v1") {
+     return persona;
+   }
+@@ -80,10 +81,15 @@ Persona ParsePersona() {
+       persona.longitude = lon_e6 / 1000000.0;
+     }
+   }
+-  if (fields.size() == 19) {
++  if (fields.size() >= 19) {
+     persona.dns_mode = fields[17];
+     persona.doh_template = fields[18];
+   }
++  if (fields.size() == 20 && fields[19].size() == 3) {
++    persona.gpu_is_host = fields[19][0] == '1';
++    persona.webrtc_no_udp = fields[19][1] == '1';
++    persona.proxy_broken = fields[19][2] == '1';
++  }
+   // A persona without a seed or a model is not a persona; fall back
+   // to stock behaviour instead of half-applying identity fields.
+   persona.valid = !persona.seed.empty() && !persona.model.empty();
+@@ -204,13 +210,15 @@ std::string WebglVendor() {
+     return "Qualcomm";
+   }
+   if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    // ANGLE reports ARM for both Mali and Immortalis; there is no
++    // separate Immortalis vendor string.
+     return "ARM";
+   }
+   if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
+     return "Imagination Technologies";
+   }
+   if (Contains(gpu, "Xclipse")) {
+-    return "Samsung";
++    return "Samsung Electronics Co. Ltd.";
+   }
+   if (Contains(gpu, "Apple")) {
+     return "Apple Inc.";
+@@ -223,8 +231,31 @@ std::string WebglRenderer() {
+   if (persona.gpu.empty()) {
+     return std::string();
+   }
+-  return "ANGLE (" + WebglVendor() + ", " + persona.gpu +
+-         ", OpenGL ES 3.2)";
++  std::string gpu = persona.gpu;
++  // ANGLE renderer strings carry the model only: the Mali/
++  // Immortalis core-count suffix (MC12, MP5, ...) from the preset
++  // database is not part of the GL_RENDERER name.
++  for (const char* suffix : {" MC", " MP"}) {
++    const size_t pos = gpu.rfind(suffix);
++    if (pos != std::string::npos && pos > 0) {
++      bool digits = pos + 3 < gpu.size();
++      for (size_t i = pos + 3; i < gpu.size(); ++i) {
++        digits = digits && gpu[i] >= '0' && gpu[i] <= '9';
++      }
++      if (digits) {
++        gpu = gpu.substr(0, pos);
++      }
++    }
++  }
++  if (Contains(gpu, "Xclipse") && !Contains(gpu, "Samsung")) {
++    gpu = "Samsung " + gpu;
++  }
++  if (Contains(gpu, "PowerVR") && !Contains(gpu, "Rogue")) {
++    // Stock ANGLE name is e.g. "PowerVR Rogue GE8320".
++    const size_t pos = gpu.find("PowerVR");
++    gpu = gpu.substr(0, pos + 7) + " Rogue" + gpu.substr(pos + 7);
++  }
++  return "ANGLE (" + WebglVendor() + ", " + gpu + ", OpenGL ES 3.2)";
+ }
+ 
+ bool GeoOverrideEnabled() {
+@@ -312,10 +343,21 @@ bool GetWebglCaps(WebglCaps* caps) {
+   if (!persona.valid || persona.gpu.empty() || !caps) {
+     return false;
+   }
++  // Preset GPU is the host GPU: stock caps are the coherent
++  // answer. Generic family caps clamped below the host values
++  // (uniform vectors, anisotropy, ...) would contradict the very
++  // GPU string we report.
++  if (persona.gpu_is_host) {
++    return false;
++  }
+   const std::string& gpu = persona.gpu;
+   WebglCaps result;
++  // Per-model table for the preset database GPUs. These are
++  // conservative ANGLE-era buckets per model class, not measured
++  // reports from each device; every call site still clamps to the
++  // host limit, so a bucket above the host can never be used to
++  // allocate beyond the real GPU.
+   if (Contains(gpu, "Adreno")) {
+-    // All preset Adreno (610..750) are 16K-texture parts.
+     result.max_texture_size = 16384;
+     result.max_cube_map_texture_size = 16384;
+     result.max_renderbuffer_size = 16384;
+@@ -324,35 +366,69 @@ bool GetWebglCaps(WebglCaps* caps) {
+     result.max_color_attachments = 8;
+     result.uniform_buffer_offset_alignment = 256;
+     result.max_compute_workgroup_storage_size = 32768;
+-  } else if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
++    if (Contains(gpu, "610") || Contains(gpu, "613") ||
++        Contains(gpu, "619")) {
++      result.max_array_texture_layers = 256;
++      result.max_anisotropy = 8.0f;
++    } else if (Contains(gpu, "642") || Contains(gpu, "710") ||
++               Contains(gpu, "720")) {
++      result.max_array_texture_layers = 1024;
++    } else {
++      // 725 / 735 / 740 / 750 class.
++      result.max_array_texture_layers = 2048;
++      result.max_samples = 8;
++    }
++  } else if (Contains(gpu, "Immortalis")) {
++    result.medium_float_range = 14;
++    result.max_texture_size = 16384;
++    result.max_cube_map_texture_size = 16384;
++    result.max_renderbuffer_size = 16384;
++    result.max_viewport_dim = 16384;
++    result.max_draw_buffers = 8;
++    result.max_color_attachments = 8;
++    result.max_array_texture_layers = 2048;
++    result.max_samples = 8;
++    result.max_compute_workgroup_storage_size = 32768;
++  } else if (Contains(gpu, "Mali")) {
+     result.medium_float_range = 14;
+-    // Model tiers from the preset database (29 GPU strings): Bifrost
+-    // G52 and early Valhall G57/G68 are low-tier; G77/G78 and the
+-    // G610/G615/G710/G715/Immortalis-G720 generation sit above them.
+-    // Array-layer values are conservative ANGLE-era buckets, still
+-    // host-clamped at every call site; verify against a device table
+-    // before treating them as measured caps.
+-    if (Contains(gpu, "G52") || Contains(gpu, "G57") ||
+-        Contains(gpu, "G68")) {
++    if (Contains(gpu, "G52")) {
+       result.max_anisotropy = 8.0f;
+       result.max_array_texture_layers = 256;
++    } else if (Contains(gpu, "G57") || Contains(gpu, "G68")) {
++      result.max_anisotropy = 8.0f;
++      result.max_array_texture_layers = 512;
++      result.max_draw_buffers = 8;
++      result.max_color_attachments = 8;
++    } else if (Contains(gpu, "G610") || Contains(gpu, "G615")) {
++      result.max_array_texture_layers = 1024;
++      result.max_draw_buffers = 8;
++      result.max_color_attachments = 8;
+     } else {
++      // G77 / G78 / G710 / G715 class.
++      result.max_texture_size = 16384;
++      result.max_cube_map_texture_size = 16384;
++      result.max_renderbuffer_size = 16384;
++      result.max_viewport_dim = 16384;
+       result.max_array_texture_layers = 1024;
++      result.max_draw_buffers = 8;
++      result.max_color_attachments = 8;
+     }
+   } else if (Contains(gpu, "Xclipse")) {
+-    // Xclipse 920/940 (RDNA2) report desktop-class texture sizes;
+-    // the smaller Xclipse 530 stays at the conservative default.
+-    if (!Contains(gpu, "530")) {
++    result.uniform_buffer_offset_alignment = 256;
++    if (Contains(gpu, "530")) {
++      result.max_anisotropy = 8.0f;
++      result.max_array_texture_layers = 256;
++    } else {
++      // Xclipse 920/940 (RDNA2) report desktop-class texture sizes.
+       result.max_texture_size = 16384;
+       result.max_cube_map_texture_size = 16384;
+       result.max_renderbuffer_size = 16384;
+       result.max_viewport_dim = 16384;
++      result.max_draw_buffers = 8;
++      result.max_color_attachments = 8;
++      result.max_array_texture_layers = 2048;
+       result.max_compute_workgroup_storage_size = 32768;
+-    } else {
+-      result.max_anisotropy = 8.0f;
+-      result.max_array_texture_layers = 256;
+     }
+-    result.uniform_buffer_offset_alignment = 256;
+   } else if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
+     // Only preset PowerVR is GE8320 (low tier).
+     result.max_anisotropy = 8.0f;
+@@ -369,29 +445,92 @@ bool WebglExtensionHidden(const std::string& name) {
+   if (!persona.valid || persona.gpu.empty()) {
+     return false;
+   }
+-  // Desktop-only texture compression and an NVIDIA-only extension
+-  // never occur on Android Adreno/Mali/Xclipse/PowerVR in stock
+-  // Chrome; exposing them would contradict the preset GPU string.
+-  if (name == "WEBGL_compressed_texture_s3tc" ||
+-      name == "WEBGL_compressed_texture_s3tc_srgb" ||
+-      name == "EXT_texture_compression_bptc" ||
+-      name == "EXT_texture_compression_rgtc" ||
+-      name == "NV_shader_noperspective_interpolation") {
+-    return true;
++  const std::string& gpu = persona.gpu;
++  const bool powervr = Contains(gpu, "PowerVR") || Contains(gpu, "IMG");
++  const bool known_family = powervr || Contains(gpu, "Adreno") ||
++                            Contains(gpu, "Mali") ||
++                            Contains(gpu, "Immortalis") ||
++                            Contains(gpu, "Xclipse");
++  if (!known_family) {
++    return false;
+   }
+-  // PVRTC is PowerVR-only.
+-  if (name == "WEBGL_compressed_texture_pvrtc" &&
+-      !Contains(persona.gpu, "PowerVR") && !Contains(persona.gpu, "IMG")) {
+-    return true;
++  // Family allowlist, hide-only: an extension the host exposes but
++  // the preset family does not have on Android disappears from
++  // both getSupportedExtensions and getExtension; nothing is ever
++  // added, so the host remains the ceiling. Desktop texture
++  // compression and NVIDIA-only extensions are on no Android
++  // family's list.
++  static constexpr const char* kCommon[] = {
++      "ANGLE_instanced_arrays",
++      "EXT_blend_minmax",
++      "EXT_color_buffer_half_float",
++      "EXT_depth_clamp",
++      "EXT_disjoint_timer_query",
++      "EXT_disjoint_timer_query_webgl2",
++      "EXT_frag_depth",
++      "EXT_render_snorm",
++      "EXT_shader_texture_lod",
++      "EXT_sRGB",
++      "EXT_texture_filter_anisotropic",
++      "KHR_parallel_shader_compile",
++      "OES_element_index_uint",
++      "OES_fbo_render_mipmap",
++      "OES_standard_derivatives",
++      "OES_texture_float",
++      "OES_texture_float_linear",
++      "OES_texture_half_float",
++      "OES_texture_half_float_linear",
++      "OES_vertex_array_object",
++      "WEBGL_color_buffer_float",
++      "WEBGL_compressed_texture_astc",
++      "WEBGL_compressed_texture_etc",
++      "WEBGL_compressed_texture_etc1",
++      "WEBGL_debug_renderer_info",
++      "WEBGL_debug_shaders",
++      "WEBGL_depth_texture",
++      "WEBGL_draw_buffers",
++      "WEBGL_lose_context",
++  };
++  for (const char* allowed : kCommon) {
++    if (name == allowed) {
++      return false;
++    }
+   }
+-  return false;
++  if (powervr) {
++    // PVRTC is PowerVR-only; the GE8320 bucket does not carry the
++    // float-blend / multi-draw / norm16 class of extensions.
++    return name != "WEBGL_compressed_texture_pvrtc";
++  }
++  static constexpr const char* kModern[] = {
++      "EXT_color_buffer_float",
++      "EXT_float_blend",
++      "EXT_texture_norm16",
++      "OES_draw_buffers_indexed",
++      "WEBGL_multi_draw",
++  };
++  for (const char* allowed : kModern) {
++    if (name == allowed) {
++      return false;
++    }
++  }
++  return true;
+ }
+ 
+ namespace {
+ 
+-// One rect-noise delta in [-0.01, 0.01] CSS px from a hash.
++// One rect-noise delta on the Blink layout grid: 0 with
++// probability 3/4, exactly +-1/64 CSS px otherwise. Off-grid
++// deltas (the old +-0.01 scheme) cannot come from stock layout
++// and are a direct tell.
+ double RectDelta(uint64_t hash, int shift) {
+-  return (static_cast<int>((hash >> shift) % 2001) - 1000) / 100000.0;
++  const uint64_t v = (hash >> shift) % 8;
++  if (v == 0) {
++    return -1.0 / 64.0;
++  }
++  if (v == 1) {
++    return 1.0 / 64.0;
++  }
++  return 0.0;
+ }
+ 
+ int64_t Quantize64(double value) {
+@@ -551,6 +690,11 @@ bool WebgpuFeatureHidden(const std::string& name) {
+       name == "texture-compression-unaligned") {
+     return true;
+   }
++  // Preset GPU is the host GPU: stock feature set is coherent;
++  // only the privacy/non-standard set above stays hidden.
++  if (persona.gpu_is_host) {
++    return false;
++  }
+   // Conservative per-tier buckets for optional features (reporting
+   // only, host-clamped by construction: a feature is only ever
+   // removed, never added). Float32 filtering/blending and
+@@ -580,7 +724,7 @@ bool WebgpuFeatureHidden(const std::string& name) {
+ 
+ void WebgpuSubgroupSizes(uint32_t* min_size, uint32_t* max_size) {
+   if (!min_size || !max_size || !GetPersona().valid ||
+-      WebgpuVendor().empty()) {
++      GetPersona().gpu_is_host || WebgpuVendor().empty()) {
+     return;
+   }
+   const std::string& gpu = GetPersona().gpu;
+@@ -610,14 +754,238 @@ void WebgpuSubgroupSizes(uint32_t* min_size, uint32_t* max_size) {
+   }
+ }
+ 
+-int PixelNoiseDelta(uint64_t salt, int64_t x, int64_t y, int channel) {
+-  if (channel < 0 || channel > 2) {
++int PixelNoiseDelta(uint64_t salt,
++                    int64_t x,
++                    int64_t y,
++                    int r,
++                    int g,
++                    int b,
++                    int channel,
++                    int channel_count) {
++  if (channel < 0 || channel > 2 || channel_count < 1 ||
++      channel_count > 3 || channel >= channel_count) {
++    return 0;
++  }
++  // Keyed by colour as well as coordinate: the same colour at the
++  // same coordinate always perturbs identically across the encode,
++  // getImageData and readPixels paths, while a different colour
++  // there (different drawing) gets an unrelated selection.
++  const uint64_t colour = (static_cast<uint64_t>(r & 0xff) << 16) |
++                          (static_cast<uint64_t>(g & 0xff) << 8) |
++                          static_cast<uint64_t>(b & 0xff);
++  const uint64_t hash =
++      NoiseHash(salt ^ (colour * 0x9e3779b97f4a7c15ull), x, y);
++  // Sparse: about 1 in 32 pixels selected, one channel moves.
++  if (hash % 32 != 0) {
++    return 0;
++  }
++  const int selected =
++      static_cast<int>((hash >> 8) % static_cast<uint64_t>(channel_count));
++  if (channel != selected) {
+     return 0;
+   }
+-  const uint64_t hash = NoiseHash(salt, x, y);
+-  // {-1, 0, +1}: a delta on every channel of every pixel (the old
+-  // +-1-only scheme) is itself a statistical tell on solid fills.
+-  return static_cast<int>((hash >> (channel * 8)) % 3) - 1;
++  return ((hash >> 16) & 1) ? 1 : -1;
++}
++
++double AudioNoiseFactor(uint64_t salt, int64_t index, int64_t channel) {
++  const uint64_t hash = NoiseHash(salt, index, channel);
++  if (hash % 32 != 0) {
++    return 1.0;
++  }
++  const double delta =
++      (static_cast<int>((hash >> 8) % 2001) - 1000) / 1000000.0;
++  return 1.0 + delta;
++}
++
++bool FontFamilyAllowed(const std::string& name) {
++  // Normalize: ASCII lower-case, '-' and '_' become spaces, runs of
++  // spaces collapse. "Noto Sans", "noto-sans" and "NOTO  SANS" are
++  // the same family to CSS and to Skia's Android font manager.
++  std::string normalized;
++  for (char c : name) {
++    if (c >= 'A' && c <= 'Z') {
++      c = static_cast<char>(c - 'A' + 'a');
++    }
++    if (c == '-' || c == '_') {
++      c = ' ';
++    }
++    if (c == ' ' && (normalized.empty() || normalized.back() == ' ')) {
++      continue;
++    }
++    normalized.push_back(c);
++  }
++  while (!normalized.empty() && normalized.back() == ' ') {
++    normalized.pop_back();
++  }
++  if (normalized.empty()) {
++    return false;
++  }
++  // Stock Android families and AOSP aliases, exact names only.
++  // Prefix matching is what let OEM families through before
++  // ("Roboto <OEM>", "Noto Sans <OEM>"); there is none here.
++  static constexpr const char* kFamilies[] = {
++      "arial", "baskerville", "carrois-gothic-sc",
++      "casual", "coming-soon", "courier",
++      "courier-new", "cursive", "cutive-mono",
++      "dancing-script", "droid-sans", "droid-sans-mono",
++      "droid-serif", "emoji", "fangsong",
++      "fantasy", "georgia", "helvetica",
++      "helvetica-neue", "math", "monaco",
++      "monospace", "noto-color-emoji", "noto-emoji",
++      "noto-music", "noto-sans", "noto-sans-adlam",
++      "noto-sans-ahom", "noto-sans-anatolian-hieroglyphs", "noto-sans-arabic",
++      "noto-sans-armenian", "noto-sans-balinese", "noto-sans-bamum",
++      "noto-sans-bassa-vah", "noto-sans-batak", "noto-sans-bengali",
++      "noto-sans-brahmi", "noto-sans-braille", "noto-sans-buginese",
++      "noto-sans-buhid", "noto-sans-canadian-aboriginal", "noto-sans-carian",
++      "noto-sans-chakma", "noto-sans-cham", "noto-sans-cherokee",
++      "noto-sans-cjk", "noto-sans-cjk-hk", "noto-sans-cjk-jp",
++      "noto-sans-cjk-kr", "noto-sans-cjk-sc", "noto-sans-cjk-tc",
++      "noto-sans-coptic", "noto-sans-cuneiform", "noto-sans-cypriot",
++      "noto-sans-deseret", "noto-sans-devanagari", "noto-sans-display",
++      "noto-sans-duployan", "noto-sans-egyptian-hieroglyphs", "noto-sans-elbasan",
++      "noto-sans-ethiopic", "noto-sans-georgian", "noto-sans-glagolitic",
++      "noto-sans-gothic", "noto-sans-grantha", "noto-sans-gujarati",
++      "noto-sans-gurmukhi", "noto-sans-hanunoo", "noto-sans-hatran",
++      "noto-sans-hebrew", "noto-sans-historic", "noto-sans-imperial-aramaic",
++      "noto-sans-inscriptional-pahlavi", "noto-sans-inscriptional-parthian", "noto-sans-javanese",
++      "noto-sans-kaithi", "noto-sans-kannada", "noto-sans-kayah-li",
++      "noto-sans-kharoshthi", "noto-sans-khmer", "noto-sans-khudawadi",
++      "noto-sans-lao", "noto-sans-lepcha", "noto-sans-limbu",
++      "noto-sans-linear-a", "noto-sans-linear-b", "noto-sans-lisu",
++      "noto-sans-lycian", "noto-sans-lydian", "noto-sans-mahajani",
++      "noto-sans-malayalam", "noto-sans-mandaic", "noto-sans-manichaean",
++      "noto-sans-mende-kikakui", "noto-sans-miao", "noto-sans-modi",
++      "noto-sans-mongolian", "noto-sans-mono", "noto-sans-mro",
++      "noto-sans-myanmar", "noto-sans-nabataean", "noto-sans-new-tai-lue",
++      "noto-sans-nko", "noto-sans-ogham", "noto-sans-ol-chiki",
++      "noto-sans-old-italic", "noto-sans-old-north-arabian", "noto-sans-old-permic",
++      "noto-sans-old-persian", "noto-sans-old-south-arabian", "noto-sans-old-turkic",
++      "noto-sans-oriya", "noto-sans-osmanya", "noto-sans-pau-cin-hau",
++      "noto-sans-phags-pa", "noto-sans-phoenician", "noto-sans-psalter-pahlavi",
++      "noto-sans-rejang", "noto-sans-runic", "noto-sans-samaritan",
++      "noto-sans-saurashtra", "noto-sans-sharada", "noto-sans-shavian",
++      "noto-sans-siddham", "noto-sans-sinhala", "noto-sans-sora-sompeng",
++      "noto-sans-sundanese", "noto-sans-syloti-nagri", "noto-sans-symbols",
++      "noto-sans-symbols-2", "noto-sans-symbols2", "noto-sans-syriac",
++      "noto-sans-tagalog", "noto-sans-tagbanwa", "noto-sans-tai-le",
++      "noto-sans-tai-tham", "noto-sans-tai-viet", "noto-sans-takri",
++      "noto-sans-tamil", "noto-sans-telugu", "noto-sans-thaana",
++      "noto-sans-thai", "noto-sans-tifinagh", "noto-sans-tirhuta",
++      "noto-sans-ugaritic", "noto-sans-vai", "noto-sans-warang-citi",
++      "noto-sans-yi", "noto-sans-zanabazar-square", "noto-serif",
++      "noto-serif-adlam", "noto-serif-ahom", "noto-serif-anatolian-hieroglyphs",
++      "noto-serif-arabic", "noto-serif-armenian", "noto-serif-balinese",
++      "noto-serif-bamum", "noto-serif-bassa-vah", "noto-serif-batak",
++      "noto-serif-bengali", "noto-serif-brahmi", "noto-serif-braille",
++      "noto-serif-buginese", "noto-serif-buhid", "noto-serif-canadian-aboriginal",
++      "noto-serif-carian", "noto-serif-chakma", "noto-serif-cham",
++      "noto-serif-cherokee", "noto-serif-cjk", "noto-serif-cjk-hk",
++      "noto-serif-cjk-jp", "noto-serif-cjk-kr", "noto-serif-cjk-sc",
++      "noto-serif-cjk-tc", "noto-serif-coptic", "noto-serif-cuneiform",
++      "noto-serif-cypriot", "noto-serif-deseret", "noto-serif-devanagari",
++      "noto-serif-display", "noto-serif-duployan", "noto-serif-egyptian-hieroglyphs",
++      "noto-serif-elbasan", "noto-serif-ethiopic", "noto-serif-georgian",
++      "noto-serif-glagolitic", "noto-serif-gothic", "noto-serif-grantha",
++      "noto-serif-gujarati", "noto-serif-gurmukhi", "noto-serif-hanunoo",
++      "noto-serif-hatran", "noto-serif-hebrew", "noto-serif-historic",
++      "noto-serif-imperial-aramaic", "noto-serif-inscriptional-pahlavi", "noto-serif-inscriptional-parthian",
++      "noto-serif-javanese", "noto-serif-kaithi", "noto-serif-kannada",
++      "noto-serif-kayah-li", "noto-serif-kharoshthi", "noto-serif-khmer",
++      "noto-serif-khudawadi", "noto-serif-lao", "noto-serif-lepcha",
++      "noto-serif-limbu", "noto-serif-linear-a", "noto-serif-linear-b",
++      "noto-serif-lisu", "noto-serif-lycian", "noto-serif-lydian",
++      "noto-serif-mahajani", "noto-serif-malayalam", "noto-serif-mandaic",
++      "noto-serif-manichaean", "noto-serif-mende-kikakui", "noto-serif-miao",
++      "noto-serif-modi", "noto-serif-mongolian", "noto-serif-mro",
++      "noto-serif-myanmar", "noto-serif-nabataean", "noto-serif-new-tai-lue",
++      "noto-serif-nko", "noto-serif-ogham", "noto-serif-ol-chiki",
++      "noto-serif-old-italic", "noto-serif-old-north-arabian", "noto-serif-old-permic",
++      "noto-serif-old-persian", "noto-serif-old-south-arabian", "noto-serif-old-turkic",
++      "noto-serif-oriya", "noto-serif-osmanya", "noto-serif-pau-cin-hau",
++      "noto-serif-phags-pa", "noto-serif-phoenician", "noto-serif-psalter-pahlavi",
++      "noto-serif-rejang", "noto-serif-runic", "noto-serif-samaritan",
++      "noto-serif-saurashtra", "noto-serif-sharada", "noto-serif-shavian",
++      "noto-serif-siddham", "noto-serif-sinhala", "noto-serif-sora-sompeng",
++      "noto-serif-sundanese", "noto-serif-syloti-nagri", "noto-serif-syriac",
++      "noto-serif-tagalog", "noto-serif-tagbanwa", "noto-serif-tai-le",
++      "noto-serif-tai-tham", "noto-serif-tai-viet", "noto-serif-takri",
++      "noto-serif-tamil", "noto-serif-telugu", "noto-serif-thaana",
++      "noto-serif-thai", "noto-serif-tifinagh", "noto-serif-tirhuta",
++      "noto-serif-ugaritic", "noto-serif-vai", "noto-serif-warang-citi",
++      "noto-serif-yi", "noto-serif-zanabazar-square", "palatino",
++      "roboto", "roboto-condensed", "sans",
++      "sans-serif", "sans-serif-black", "sans-serif-condensed",
++      "sans-serif-light", "sans-serif-medium", "sans-serif-monospace",
++      "sans-serif-smallcaps", "sans-serif-thin", "serif",
++      "serif-monospace", "source-sans-pro", "system-ui",
++      "tahoma", "times", "times-new-roman",
++      "ui-monospace", "ui-rounded", "ui-sans-serif",
++      "ui-serif", "verdana",
++  };
++  auto is_family = [&normalized](const std::string& candidate) {
++    for (const char* family : kFamilies) {
++      std::string entry = family;
++      for (char& c : entry) {
++        if (c == '-') {
++          c = ' ';
++        }
++      }
++      if (candidate == entry) {
++        return true;
++      }
++      // Compact form for local() unique names like "NotoSans" or
++      // "RobotoCondensed" (PostScript-style, no separator).
++      std::string compact_entry;
++      for (char c : entry) {
++        if (c != ' ') {
++          compact_entry.push_back(c);
++        }
++      }
++      std::string compact_candidate;
++      for (char c : candidate) {
++        if (c != ' ') {
++          compact_candidate.push_back(c);
++        }
++      }
++      if (compact_candidate == compact_entry) {
++        return true;
++      }
++    }
++    return false;
++  };
++  if (is_family(normalized)) {
++    return true;
++  }
++  // local() unique names carry a style suffix ("Roboto Bold",
++  // "Noto Sans Arabic UI", "Roboto-Regular"). Strip trailing style
++  // words and retry the exact family check; a non-style trailing
++  // word ("Roboto Flex", "Noto Sans OEM") stays rejected.
++  static constexpr const char* kStyleWords[] = {
++      "regular", "bold",     "italic",   "oblique", "light",
++      "medium",  "thin",     "black",    "semibold", "demibold",
++      "condensed", "expanded", "ui",     "mt",      "ps",
++  };
++  std::string stripped = normalized;
++  for (int round = 0; round < 3; ++round) {
++    const size_t space = stripped.rfind(' ');
++    if (space == std::string::npos) {
++      break;
++    }
++    const std::string last = stripped.substr(space + 1);
++    bool style = false;
++    for (const char* word : kStyleWords) {
++      style = style || last == word;
++    }
++    if (!style) {
++      break;
++    }
++    stripped = stripped.substr(0, space);
++    if (is_family(stripped)) {
++      return true;
++    }
++  }
++  return false;
+ }
+ 
+ std::string FakeMediaIdForReal(const std::string& kind,
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+index 977ec8f..c71a834 100644
+--- a/base/lc_persona.h
++++ b/base/lc_persona.h
+@@ -18,7 +18,11 @@ namespace base::lc {
+ // renderers). Format, semicolon separated, fields sanitized in Java:
+ // v1;seed;model;manufacturer;android;cores;mem_gb;width;height;
+ // dpr_x100;gpu;language;timezone;flags;has_proxy[;lat_e6;lon_e6
+-// [;dns_mode;doh_template]]
++// [;dns_mode;doh_template[;extras]]]
++// extras is three '0'/'1' chars: gpu_is_host (preset GPU model is
++// the host GPU model), webrtc_no_udp (profile chose "Tanpa UDP"),
++// proxy_broken (profile wants a proxy but its config is invalid,
++// so WebRTC must fail closed).
+ // flags is '0'/'1' chars: canvas, audio, webrtc, geolocation,
+ // do-not-track (the fifth char was added later; four is accepted).
+ // The trailing latitude/longitude fields (integer microdegrees,
+@@ -53,6 +57,20 @@ struct BASE_EXPORT Persona {
+   std::string dns_mode;
+   std::string doh_template;
+   bool has_proxy = false;
++  // Preset GPU model equals the host GPU model (Java compares the
++  // preset string with the host GL_RENDERER). WebGL/WebGPU caps
++  // then stay stock: generic family caps clamped below the real
++  // host values are themselves a tell when the GPU is the host's.
++  bool gpu_is_host = false;
++  // Profile WebRTC choice "Tanpa UDP": always
++  // disable_non_proxied_udp, even Direct. The default "Ikut IP"
++  // is disable_non_proxied_udp with a proxy and
++  // default_public_interface_only Direct/VPN.
++  bool webrtc_no_udp = false;
++  // Profile wants a proxy but the config is broken/incomplete:
++  // WebRTC fails closed (disable_non_proxied_udp) instead of
++  // leaking the real IP around the dead proxy.
++  bool proxy_broken = false;
+   // Persona coordinates for the geolocation override. has_geo is
+   // false when the profile has no coordinates (manual, city preset
+   // or IP test); callers then keep stock geolocation.
+@@ -123,13 +141,15 @@ BASE_EXPORT double QuantizeSensor(double value, double step);
+ BASE_EXPORT std::string WebglVendor();
+ BASE_EXPORT std::string WebglRenderer();
+ 
+-// WebGL capability limits of the preset GPU family (Adreno, Mali /
+-// Immortalis, Xclipse, PowerVR), as commonly reported by stock
+-// Chrome on Android for those families. Values are conservative:
+-// callers must additionally clamp every reported limit to the host
+-// value (min for sizes/counts, max for alignment) so a site can
+-// never allocate or lay out beyond what the real GPU supports, even
+-// when the preset cluster does not match the host.
++// WebGL capability limits of the preset GPU model (per-model table
++// for the preset database GPUs, family fallbacks for unknown
++// models of a known family). Values are conservative buckets, not
++// measured device reports: callers must additionally clamp every
++// reported limit to the host value (min for sizes/counts, max for
++// alignment) so a site can never allocate or lay out beyond what
++// the real GPU supports. When the preset GPU is the host GPU,
++// GetWebglCaps returns false and stock host caps are reported
++// exactly, with no generic clamp-down.
+ struct BASE_EXPORT WebglCaps {
+   int max_texture_size = 8192;
+   int max_cube_map_texture_size = 8192;
+@@ -180,11 +200,12 @@ struct BASE_EXPORT WebglCaps {
+ // keep stock host values.
+ BASE_EXPORT bool GetWebglCaps(WebglCaps* caps);
+ 
+-// True for WebGL extensions that do not occur on the preset GPU
+-// family on Android (desktop texture compression, NVIDIA-only, and
+-// PVRTC outside PowerVR). Hidden extensions must disappear from
+-// both getSupportedExtensions and getExtension. Core extensions
+-// sites rely on are never hidden.
++// True for WebGL extensions outside the preset GPU family's
++// Android allowlist (desktop texture compression, NVIDIA-only,
++// PVRTC outside PowerVR, and any extension not on the family
++// list). Hide-only: extensions are never added, so the host
++// remains the ceiling. Hidden extensions disappear from both
++// getSupportedExtensions and getExtension.
+ BASE_EXPORT bool WebglExtensionHidden(const std::string& name);
+ 
+ // Deterministic sub-pixel noise for getBoundingClientRect /
+@@ -192,8 +213,10 @@ BASE_EXPORT bool WebglExtensionHidden(const std::string& name);
+ // itself, so the same element geometry always yields the same
+ // values in every call, session and API (bounding rect and client
+ // rects agree), while a different profile seed yields different
+-// values. Deltas are at most 0.01 CSS px per component; layout is
+-// never touched, only the values handed to JS. Empty rects and an
++// values. Deltas are quantized to the Blink layout grid: 0 or
++// exactly +-1/64 CSS px per component, never an off-grid value
++// like +-0.01 that stock layout cannot produce. Layout is never
++// touched, only the values handed to JS. Empty rects and an
+ // invalid persona are left exactly as stock.
+ //
+ // The deltas are component-wise, which is what makes the APIs that
+@@ -231,12 +254,43 @@ BASE_EXPORT bool WebgpuFeatureHidden(const std::string& name);
+ BASE_EXPORT void WebgpuSubgroupSizes(uint32_t* min_size,
+                                      uint32_t* max_size);
+ 
+-// Shared canvas/readPixels pixel delta in {-1, 0, +1} for semantic
+-// channel 0=R, 1=G, 2=B at absolute coordinate (x, y). One helper so
+-// the canvas encode, getImageData and readPixels paths cannot drift
+-// apart in hash or channel order (BGRA callers map byte order first).
+-BASE_EXPORT int PixelNoiseDelta(uint64_t salt, int64_t x, int64_t y,
+-                                int channel);
++// Shared sparse canvas/readPixels pixel delta in {-1, 0, +1} for
++// semantic channel 0=R, 1=G, 2=B at absolute coordinate (x, y),
++// keyed by seed, coordinate and the pixel colour (r, g, b) itself.
++// Only about 1 in 32 pixels is selected, and exactly one of its
++// |channel_count| colour channels moves by one step, so a solid
++// fill stays overwhelmingly solid instead of ~96% of pixels
++// changing. Alpha is never passed here and never noised; callers
++// only run this on opaque pixels, so encode/getImageData/
++// readPixels agree. One helper so the three paths cannot drift
++// apart in hash or channel order (BGRA callers map byte order
++// first and pass semantic RGB).
++BASE_EXPORT int PixelNoiseDelta(uint64_t salt,
++                                int64_t x,
++                                int64_t y,
++                                int r,
++                                int g,
++                                int b,
++                                int channel,
++                                int channel_count);
++
++// Sparse, gentle audio factor: 1.0 for about 31 of 32 samples,
++// otherwise 1.0 +- up to 0.1% (the old scheme moved every sample
++// by up to 1%). Keyed by seed + sample index + channel, so the
++// same rendered buffer always perturbs identically.
++BASE_EXPORT double AudioNoiseFactor(uint64_t salt,
++                                    int64_t index,
++                                    int64_t channel);
++
++// True when |name| is a stock Android font family (or a local()
++// unique name of one, style suffix included): generic families,
++// Roboto, the Noto script families, Droid, Cutive Mono and the
++// AOSP aliases (Arial/Helvetica/Times/Courier/...). Everything
++// else, including OEM families that merely start with a stock
++// prefix ("Roboto Flex", "Noto Sans <OEM>"), is rejected so web
++// content cannot probe vendor fonts to identify the real device.
++// Matching is ASCII case-insensitive and treats '-' as a space.
++BASE_EXPORT bool FontFamilyAllowed(const std::string& name);
+ 
+ // Inverse of the fake->real registry for one known real id: returns
+ // the registered fake id for (kind, real_id), or real_id unchanged
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index d8fe2f2..2f29af4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -620,7 +620,7 @@ public class LcProfileManagerActivity extends Activity {
+     private View profileCard(LcProfiles.Profile p, boolean active) {
+         LinearLayout card = cardBox();
+         LcProfiles.Preset preset = LcProfiles.presetById(this, p.presetId);
+-        boolean matches = LcProfiles.presetMatchesHost(this, preset);
++        int tier = LcProfiles.presetTier(this, preset);
+         List<String> notes = new ArrayList<>();
+         int score = LcProfiles.consistencyScore(this, p, notes);
+ 
+@@ -643,7 +643,8 @@ public class LcProfileManagerActivity extends Activity {
+         titles.addView(name);
+         titles.addView(text((active ? "● aktif · " : "○ ")
+                 + preset.label + " · " + preset.width + "×" + preset.height
+-                + " · skor " + score, 12,
++                + " · skor " + score + " · ["
++                + LcProfiles.tierName(tier) + "]", 12,
+                 active ? GREEN : MUTED, false));
+         head.addView(titles);
+         card.addView(head);
+@@ -660,9 +661,10 @@ public class LcProfileManagerActivity extends Activity {
+                 !"direct".equals(p.proxyType));
+         proxy.setPadding(0, dp(3), 0, 0);
+         card.addView(proxy);
+-        if (!matches) {
+-            TextView warn = text("⚠ Preset tidak cocok dengan HP ini", 13,
+-                    AMBER, true);
++        if (tier != LcProfiles.TIER_AMAN) {
++            TextView warn = text("⚠ [" + LcProfiles.tierName(tier)
++                    + "] " + LcProfiles.presetRiskReason(this, preset),
++                    12, AMBER, false);
+             warn.setPadding(0, dp(3), 0, 0);
+             card.addView(warn);
+         }
+@@ -692,17 +694,22 @@ public class LcProfileManagerActivity extends Activity {
+ 
+     private void profileMenu(LcProfiles.Profile p, boolean active) {
+         String[] items = {
+-            "Duplikat", "Proxy & Cookie", "Reset Browser (Fresh)",
++            "Generate Fingerprint", "Duplikat", "Proxy & Cookie",
++            "Reset Browser (Fresh)",
+             p.archived ? "Keluarkan dari arsip" : "Arsipkan", "Hapus"
+         };
+         new AlertDialog.Builder(this)
+                 .setTitle(p.name)
+                 .setItems(items, (dialog, which) -> {
+                     switch (which) {
+-                        case 0: duplicate(p); break;
+-                        case 1: proxyCookieScreen(p); break;
+-                        case 2: confirmResetBrowser(p); break;
+-                        case 3:
++                        case 0:
++                            generateFingerprint(p.copy(),
++                                    () -> showTab("profil"));
++                            break;
++                        case 1: duplicate(p); break;
++                        case 2: proxyCookieScreen(p); break;
++                        case 3: confirmResetBrowser(p); break;
++                        case 4:
+                             p.archived = !p.archived;
+                             if (!saveProfile(p)) p.archived = !p.archived;
+                             showTab("profil");
+@@ -761,34 +768,58 @@ public class LcProfileManagerActivity extends Activity {
+ 
+     // ---------- layar buat / edit profil ----------
+ 
++    /** Ack dialog for one Berisiko/Bebas preset. */
++    private void confirmPresetAck(LcProfiles.Preset preset, int tier,
++            LcProfiles.Profile p, Runnable onAck, Runnable onCancel) {
++        new AlertDialog.Builder(this)
++                .setTitle("Preset " + preset.label + " ["
++                        + LcProfiles.tierName(tier) + "]")
++                .setMessage(LcProfiles.presetRiskReason(this, preset)
++                        + "\n\nBuka kunci preset ini untuk profil "
++                        + "ini? Ack berlaku per preset; ganti preset "
++                        + "BERISIKO/BEBAS lain minta ack lagi.")
++                .setPositiveButton("Paham, Buka Kunci",
++                        (dialog, which) -> {
++                            p.presetRiskAckId = preset.id;
++                            if (onAck != null) onAck.run();
++                        })
++                .setNegativeButton("Batal",
++                        (dialog, which) -> {
++                            if (onCancel != null) onCancel.run();
++                        })
++                .setOnCancelListener(dialog -> {
++                    if (onCancel != null) onCancel.run();
++                })
++                .show();
++    }
++
+     private Spinner presetSpinner(LinearLayout parent,
+-            LcProfiles.Profile p, List<LcProfiles.Preset> presetsOut) {
++            LcProfiles.Profile p, List<LcProfiles.Preset> presetsOut,
++            Runnable onSelected) {
++        // Order: Aman (host first), Berisiko, Bebas. Labels carry
++        // the tier badge so the risk is visible before picking.
+         List<LcProfiles.Preset> all = new ArrayList<>();
+-        all.add(LcProfiles.hostPreset(this));
+-        List<LcProfiles.Preset> matching = new ArrayList<>();
+-        List<LcProfiles.Preset> other = new ArrayList<>();
+-        for (LcProfiles.Preset preset : LcProfiles.allPresets(this)) {
+-            if (LcProfiles.presetMatchesHost(this, preset)) {
+-                matching.add(preset);
+-            } else {
+-                other.add(preset);
+-            }
+-        }
+-        all.addAll(matching);
+-        all.addAll(other);
++        all.addAll(LcProfiles.presetsForTier(this,
++                LcProfiles.TIER_AMAN));
++        all.addAll(LcProfiles.presetsForTier(this,
++                LcProfiles.TIER_BERISIKO));
++        all.addAll(LcProfiles.presetsForTier(this,
++                LcProfiles.TIER_BEBAS));
+         presetsOut.addAll(all);
+         List<String> labels = new ArrayList<>();
+         int selected = 0;
+         for (int i = 0; i < all.size(); i++) {
+             LcProfiles.Preset preset = all.get(i);
+-            boolean ok = LcProfiles.presetMatchesHost(this, preset);
+-            labels.add((ok ? "✓ " : "⚠ ") + preset.label + " · "
+-                    + preset.width + "×" + preset.height + " · "
+-                    + preset.soc);
++            int tier = LcProfiles.presetTier(this, preset);
++            labels.add("[" + LcProfiles.tierName(tier) + "] "
++                    + preset.label + " · " + preset.width + "×"
++                    + preset.height + " · " + preset.soc);
+             if (preset.id.equals(p.presetId)) selected = i;
+         }
+         TextView label = text("Preset perangkat (" + all.size()
+-                + " model, ✓ cocok dengan HP ini)", 12, MUTED, true);
++                + " model: AMAN cocok HP ini, BERISIKO satu sumbu "
++                + "beda, BEBAS semua; BERISIKO/BEBAS minta ack)",
++                12, MUTED, true);
+         label.setPadding(0, dp(14), 0, dp(6));
+         parent.addView(label);
+         Spinner spinner = new Spinner(this);
+@@ -806,9 +837,110 @@ public class LcProfileManagerActivity extends Activity {
+         spinner.post(() -> spinner.setSelection(selectedIndex));
+         spinner.setBackground(rounded(CARD2, 12));
+         parent.addView(spinner);
++        // Ack per preset: picking a Berisiko/Bebas preset that has
++        // not been acknowledged asks first; cancelling reverts the
++        // spinner. The ack is stored on the profile copy and
++        // launchError enforces it again at Launch.
++        final int[] lastPosition = {selectedIndex};
++        final boolean[] reverting = {false};
++        spinner.setOnItemSelectedListener(
++                new AdapterView.OnItemSelectedListener() {
++                    @Override
++                    public void onItemSelected(AdapterView<?> parentView,
++                            View view, int position, long id) {
++                        if (reverting[0]) {
++                            reverting[0] = false;
++                            lastPosition[0] = position;
++                            if (onSelected != null) onSelected.run();
++                            return;
++                        }
++                        if (position == lastPosition[0]) {
++                            if (onSelected != null) onSelected.run();
++                            return;
++                        }
++                        LcProfiles.Preset preset = all.get(position);
++                        int tier = LcProfiles.presetTier(
++                                LcProfileManagerActivity.this, preset);
++                        if (tier == LcProfiles.TIER_AMAN
++                                || preset.id.equals(
++                                        p.presetRiskAckId)) {
++                            lastPosition[0] = position;
++                            if (onSelected != null) onSelected.run();
++                            return;
++                        }
++                        confirmPresetAck(preset, tier, p,
++                                () -> {
++                                    lastPosition[0] = position;
++                                    if (onSelected != null) {
++                                        onSelected.run();
++                                    }
++                                },
++                                () -> {
++                                    reverting[0] = true;
++                                    spinner.setSelection(
++                                            lastPosition[0]);
++                                });
++                    }
++
++                    @Override
++                    public void onNothingSelected(
++                            AdapterView<?> parentView) {
++                        if (onSelected != null) onSelected.run();
++                    }
++                });
++        LcProfiles.Preset initial = all.get(selectedIndex);
++        int initialTier = LcProfiles.presetTier(this, initial);
++        if (initialTier != LcProfiles.TIER_AMAN
++                && !initial.id.equals(p.presetRiskAckId)) {
++            // Imported/generated profile already sitting on an
++            // unacked preset: offer the ack now, otherwise Save
++            // would block with no way to unlock from this screen.
++            spinner.post(() -> confirmPresetAck(initial, initialTier,
++                    p, () -> {
++                        if (onSelected != null) onSelected.run();
++                    }, () -> {
++                        reverting[0] = true;
++                        spinner.setSelection(0);
++                    }));
++        }
++        return spinner;
++    }
++
++    /** WebRTC choice per profile: Ikut IP (default) or Tanpa UDP. */
++    private Spinner webrtcSpinner(LinearLayout parent,
++            LcProfiles.Profile p) {
++        List<String> labels = new ArrayList<>();
++        labels.add("WebRTC Ikut IP (proxy: UDP hanya lewat proxy; "
++                + "Direct/VPN: public interface saja)");
++        labels.add("WebRTC Tanpa UDP (selalu "
++                + "disable_non_proxied_udp)");
++        TextView label = text("WebRTC", 12, MUTED, true);
++        label.setPadding(0, dp(14), 0, dp(6));
++        parent.addView(label);
++        Spinner spinner = new Spinner(this);
++        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
++                android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(
++                android.R.layout.simple_spinner_dropdown_item);
++        spinner.setAdapter(adapter);
++        final int selectedIndex =
++                "no-udp".equals(p.webrtcMode) ? 1 : 0;
++        spinner.setSelection(selectedIndex);
++        spinner.post(() -> spinner.setSelection(selectedIndex));
++        spinner.setBackground(rounded(CARD2, 12));
++        parent.addView(spinner);
++        parent.addView(text("Persona invalid / proxy rusak selalu "
++                + "fail-closed Tanpa UDP, apa pun pilihan ini. "
++                + "Override per-URL dan allowlist IP lokal "
++                + "dikosongkan.", 11, FAINT, false));
+         return spinner;
+     }
+ 
++    private static String webrtcModeOf(Spinner spinner) {
++        return spinner.getSelectedItemPosition() == 1
++                ? "no-udp" : "ip";
++    }
++
+     /** DNS choice per profile: system/VPN (default), manual DoH,
+      *  or stock automatic. Returns the spinner; the template
+      *  field is created by the caller. */
+@@ -861,7 +993,8 @@ public class LcProfileManagerActivity extends Activity {
+             EditText notes = field(mContent, "Catatan", "catatan bebas",
+                     p.notes);
+             List<LcProfiles.Preset> presets = new ArrayList<>();
+-            Spinner presetSpinner = presetSpinner(mContent, p, presets);
++            Spinner presetSpinner =
++                    presetSpinner(mContent, p, presets, null);
+             EditText language = field(mContent, "Bahasa", "id-ID", p.language);
+             EditText timezone = field(mContent, "Timezone", "Asia/Jakarta",
+                     p.timezone);
+@@ -900,6 +1033,23 @@ public class LcProfileManagerActivity extends Activity {
+                 applyProxyForm(p, proxySpinner, host, port, user, pass);
+             };
+ 
++            Button generate = ghostButton("Generate Fingerprint",
++                    v -> {
++                        if (!applyGeoForm(geoForm, p)) return;
++                        apply.run();
++                        generateFingerprint(p,
++                                () -> editProfileScreen(p));
++                    });
++            LinearLayout.LayoutParams glp =
++                    (LinearLayout.LayoutParams)
++                            generate.getLayoutParams();
++            glp.topMargin = dp(16);
++            mContent.addView(generate);
++            mContent.addView(text("Seed baru + preset acak dari "
++                    + "pool tier + bahasa/timezone/kota/koordinat "
++                    + "dari IP/proxy. Cores/RAM/layar/GPU utuh dari "
++                    + "preset.", 11, FAINT, false));
++
+             Button test = ghostButton("Tes IP", v -> {
+                 if (!applyGeoForm(geoForm, p)) return;
+                 apply.run();
+@@ -1138,31 +1288,41 @@ public class LcProfileManagerActivity extends Activity {
+             mContent.addView(scoreCard);
+ 
+             List<LcProfiles.Preset> presets = new ArrayList<>();
+-            Spinner presetSpinner = presetSpinner(mContent, p, presets);
+             LinearLayout identity = cardBox();
++            Spinner[] presetSpinnerHolder = new Spinner[1];
+             // Identity card follows the spinner live. It used to
+             // be static, so picking another preset left the card
+             // showing the old device ("identitas tidak terganti").
+             Runnable renderIdentity = () -> {
+-                int pi = presetSpinner.getSelectedItemPosition();
++                Spinner presetSpinner = presetSpinnerHolder[0];
++                int pi = presetSpinner == null ? -1
++                        : presetSpinner.getSelectedItemPosition();
+                 LcProfiles.Preset preset = pi >= 0
+                         && pi < presets.size() ? presets.get(pi)
+                         : LcProfiles.presetById(this, p.presetId);
+-                boolean ok = LcProfiles.presetMatchesHost(this,
+-                        preset);
++                int tier = LcProfiles.presetTier(this, preset);
+                 identity.removeAllViews();
+-                identity.addView(text("Identitas browser", 15, TEXT,
++                identity.addView(text("Identitas browser · ["
++                        + LcProfiles.tierName(tier) + "]", 15, TEXT,
+                         true));
+                 identity.addView(text("Perangkat: " + preset.label
+-                        + " (" + preset.model + ")"
+-                        + (ok ? "" : "  ⚠ tidak cocok HP ini, "
+-                                + "Launch terkunci"), 13,
+-                        ok ? MUTED : AMBER, false));
++                        + " (" + preset.model + ")", 13,
++                        tier == LcProfiles.TIER_AMAN ? MUTED : AMBER,
++                        false));
++                if (tier != LcProfiles.TIER_AMAN) {
++                    identity.addView(text("⚠ "
++                            + LcProfiles.presetRiskReason(this,
++                                    preset), 12, AMBER, false));
++                }
+                 identity.addView(text("Chipset/GPU: " + preset.soc
+                         + " · " + preset.gpu, 13, MUTED, false));
+                 identity.addView(text("Layar: " + preset.width + "×"
+-                        + preset.height + " · " + preset.densityDpi
+-                        + "dpi · " + preset.cores + " core · RAM "
++                        + preset.height + " · DPR "
++                        + (LcProfiles.presetDprX100(this, preset)
++                                / 100.0)
++                        + " (bucket " + LcProfiles
++                                .presetDensityBucket(this, preset)
++                        + "dpi) · " + preset.cores + " core · RAM "
+                         + preset.deviceMemoryGb + "GB", 13, MUTED,
+                         false));
+                 identity.addView(text("User-Agent: "
+@@ -1171,21 +1331,9 @@ public class LcProfileManagerActivity extends Activity {
+                         + preset.model + " · Android "
+                         + preset.androidVersion, 12, MUTED, false));
+             };
+-            presetSpinner.setOnItemSelectedListener(
+-                    new AdapterView.OnItemSelectedListener() {
+-                        @Override
+-                        public void onItemSelected(
+-                                AdapterView<?> parent, View view,
+-                                int position, long id) {
+-                            renderIdentity.run();
+-                        }
+-
+-                        @Override
+-                        public void onNothingSelected(
+-                                AdapterView<?> parent) {
+-                            renderIdentity.run();
+-                        }
+-                    });
++            Spinner presetSpinner = presetSpinner(mContent, p,
++                    presets, renderIdentity);
++            presetSpinnerHolder[0] = presetSpinner;
+             renderIdentity.run();
+             mContent.addView(identity);
+ 
+@@ -1197,13 +1345,14 @@ public class LcProfileManagerActivity extends Activity {
+                     "Noise deterministik dari seed", p.canvasNoise);
+             Switch audio = toggleRow(mContent, "AudioContext noise",
+                     "Noise deterministik dari seed", p.audioNoise);
+-            Switch webrtc = toggleRow(mContent, "WebRTC guard",
+-                    "IP asli tidak bocor lewat WebRTC", p.webrtcGuard);
++            Spinner webrtcSpinner = webrtcSpinner(mContent, p);
+             Switch geo = toggleRow(mContent, "Geolocation persona",
+                     "Koordinat persona, bukan lokasi HP asli",
+                     p.geoFollowProxy);
+             Switch dnt = toggleRow(mContent, "Do Not Track",
+-                    "Header DNT + navigator.doNotTrack",
++                    "Default OFF (sinyal langka di Android Chrome). "
++                            + "Nyalakan hanya bila perlu: header "
++                            + "DNT + navigator.doNotTrack",
+                     p.doNotTrack);
+             Spinner dnsSpinner = dnsSpinner(mContent, p);
+             EditText doh = field(mContent, "Template DoH (bila manual)",
+@@ -1215,6 +1364,41 @@ public class LcProfileManagerActivity extends Activity {
+             Button reroll = ghostButton("Acak Ulang Seed", v ->
+                     seed.setText(LcProfiles.newSeed()));
+             mContent.addView(reroll);
++            Button generate = ghostButton("Generate Fingerprint",
++                    v -> {
++                        if (!applyGeoForm(geoForm, p)) return;
++                        int pi = presetSpinner
++                                .getSelectedItemPosition();
++                        if (pi >= 0 && pi < presets.size()) {
++                            p.presetId = presets.get(pi).id;
++                        }
++                        String lang = language.getText().toString()
++                                .trim();
++                        if (!lang.isEmpty()) p.language = lang;
++                        String tz = timezone.getText().toString()
++                                .trim();
++                        if (!tz.isEmpty()) p.timezone = tz;
++                        p.canvasNoise = canvas.isChecked();
++                        p.audioNoise = audio.isChecked();
++                        p.webrtcMode = webrtcModeOf(webrtcSpinner);
++                        p.geoFollowProxy = geo.isChecked();
++                        p.doNotTrack = dnt.isChecked();
++                        p.dnsMode = dnsModeOf(dnsSpinner);
++                        p.dohTemplate = doh.getText().toString()
++                                .trim();
++                        generateFingerprint(p,
++                                () -> personaScreen(p));
++                    });
++            LinearLayout.LayoutParams glp =
++                    (LinearLayout.LayoutParams)
++                            generate.getLayoutParams();
++            glp.topMargin = dp(10);
++            mContent.addView(generate);
++            mContent.addView(text("Seed baru + preset acak dari "
++                    + "pool tier + bahasa/timezone/kota/koordinat "
++                    + "dari IP/proxy. Ringkasan dulu sebelum "
++                    + "simpan, opsi reset fresh di ringkasan.",
++                    11, FAINT, false));
+ 
+             Button save = primaryButton("Simpan Persona", v -> {
+                 if (!applyGeoForm(geoForm, p)) return;
+@@ -1228,7 +1412,8 @@ public class LcProfileManagerActivity extends Activity {
+                 if (!tz.isEmpty()) p.timezone = tz;
+                 p.canvasNoise = canvas.isChecked();
+                 p.audioNoise = audio.isChecked();
+-                p.webrtcGuard = webrtc.isChecked();
++                p.webrtcMode = webrtcModeOf(webrtcSpinner);
++                p.webrtcGuard = true;
+                 p.geoFollowProxy = geo.isChecked();
+                 p.doNotTrack = dnt.isChecked();
+                 p.dnsMode = dnsModeOf(dnsSpinner);
+@@ -2008,6 +2193,319 @@ public class LcProfileManagerActivity extends Activity {
+                 .show();
+     }
+ 
++    /** Copy generated identity back into the caller's profile
++     *  object so edit/persona screens refresh with new values. */
++    private static void syncGenerated(LcProfiles.Profile target,
++            LcProfiles.Profile generated) {
++        target.seed = generated.seed;
++        target.presetId = generated.presetId;
++        target.presetRiskAckId = generated.presetRiskAckId;
++        target.language = generated.language;
++        target.timezone = generated.timezone;
++        target.geoSet = generated.geoSet;
++        target.geoLatitude = generated.geoLatitude;
++        target.geoLongitude = generated.geoLongitude;
++        target.geoCity = generated.geoCity;
++        target.geoFollowProxy = generated.geoFollowProxy;
++    }
++
++    /** Generate Fingerprint: tier pool first (choosing Berisiko/
++     *  Bebas here is the acknowledgement for the generated
++     *  preset), then IP/proxy location, then a summary dialog.
++     *  Nothing is saved until the summary is confirmed; the
++     *  summary also offers save + reset fresh. Seed is always
++     *  new; cores/RAM/screen/GPU come whole from the preset. */
++    private void generateFingerprint(LcProfiles.Profile p,
++            Runnable afterSave) {
++        int amanCount = LcProfiles.presetsForTier(this,
++                LcProfiles.TIER_AMAN).size();
++        int berisikoCount = LcProfiles.presetsForTier(this,
++                LcProfiles.TIER_BERISIKO).size();
++        int bebasCount = LcProfiles.presetsForTier(this,
++                LcProfiles.TIER_BEBAS).size();
++        String[] items = {
++            "[AMAN] " + amanCount + " preset cocok HP ini "
++                    + "(termasuk host)",
++            "[BERISIKO] " + berisikoCount + " preset satu sumbu "
++                    + "beda (geometri sama GPU beda / GPU sama "
++                    + "geometri beda) - memilih = ack risiko",
++            "[BEBAS] " + bebasCount + " preset semua - memilih "
++                    + "= ack risiko",
++        };
++        new AlertDialog.Builder(this)
++                .setTitle("Generate Fingerprint - pool tier")
++                .setItems(items, (dialog, which) -> {
++                    int tier = which == 0 ? LcProfiles.TIER_AMAN
++                            : (which == 1
++                                    ? LcProfiles.TIER_BERISIKO
++                                    : LcProfiles.TIER_BEBAS);
++                    runGenerateFingerprint(p, tier, afterSave);
++                })
++                .setNegativeButton("Batal", null)
++                .show();
++    }
++
++    private void runGenerateFingerprint(LcProfiles.Profile p,
++            int tier, Runnable afterSave) {
++        String proxyError = LcProfiles.proxyConfigError(p);
++        if (proxyError != null) {
++            toast("Generate dibatalkan: " + proxyError);
++            return;
++        }
++        LcProfiles.Preset preset = LcProfiles.randomPresetForTier(
++                this, tier, p.presetId);
++        if (preset == null) {
++            toast("Pool tier " + LcProfiles.tierName(tier)
++                    + " kosong di HP ini.");
++            return;
++        }
++        toast("Generate fingerprint [" + LcProfiles.tierName(tier)
++                + "], mengetes IP…");
++        new Thread(() -> {
++            String[] endpoints = {
++                "https://ipwho.is/",
++                "https://ipapi.co/json/",
++                "https://ipinfo.io/json",
++            };
++            String ip = "";
++            String city = "";
++            String country = "";
++            String countryCode = "";
++            String tz = "";
++            double lat = Double.NaN;
++            double lon = Double.NaN;
++            StringBuilder errors = new StringBuilder();
++            for (String endpoint : endpoints) {
++                HttpURLConnection conn = null;
++                try {
++                    String responseText;
++                    if (p.hasProxy()) {
++                        responseText = LcProxyForwarder
++                                .fetchUrlThroughProxy(p, endpoint,
++                                        10000);
++                    } else if ("https".equals(p.proxyType)) {
++                        throw new Exception(
++                                "proxy HTTPS belum didukung "
++                                        + "jalur Tes IP");
++                    } else {
++                        conn = (HttpURLConnection) new URL(endpoint)
++                                .openConnection();
++                        conn.setConnectTimeout(10000);
++                        conn.setReadTimeout(10000);
++                        conn.setRequestProperty("Accept",
++                                "application/json");
++                        int code = conn.getResponseCode();
++                        if (code < 200 || code >= 300) {
++                            throw new Exception("HTTP " + code);
++                        }
++                        StringBuilder body = new StringBuilder();
++                        try (BufferedReader reader =
++                                new BufferedReader(
++                                        new InputStreamReader(
++                                                conn.getInputStream(),
++                                                StandardCharsets
++                                                        .UTF_8))) {
++                            char[] chunk = new char[4096];
++                            int n;
++                            while ((n = reader.read(chunk)) > 0) {
++                                body.append(chunk, 0, n);
++                                if (body.length() > 65536) {
++                                    throw new Exception(
++                                            "respons terlalu besar");
++                                }
++                            }
++                        }
++                        responseText = body.toString();
++                    }
++                    JSONObject json = new JSONObject(responseText);
++                    if (json.has("success")
++                            && !json.optBoolean("success", true)) {
++                        throw new Exception(json.optString(
++                                "message", "endpoint menolak"));
++                    }
++                    if (json.optBoolean("error", false)) {
++                        throw new Exception(json.optString(
++                                "reason", "endpoint error"));
++                    }
++                    ip = json.optString("ip", "");
++                    if (ip.isEmpty()) {
++                        throw new Exception("respons tanpa IP");
++                    }
++                    city = json.optString("city", "");
++                    country = json.optString("country_name",
++                            json.optString("country", ""));
++                    countryCode = json.optString("country_code",
++                            json.optString("country", ""));
++                    if (countryCode.length() != 2) countryCode = "";
++                    Object tzValue = json.opt("timezone");
++                    tz = tzValue instanceof JSONObject
++                            ? ((JSONObject) tzValue).optString(
++                                    "id", "")
++                            : json.optString("timezone", "");
++                    lat = json.optDouble("latitude", Double.NaN);
++                    lon = json.optDouble("longitude", Double.NaN);
++                    String loc = json.optString("loc", "");
++                    if ((Double.isNaN(lat) || Double.isNaN(lon))
++                            && loc.contains(",")) {
++                        String[] parts = loc.split(",", -1);
++                        try {
++                            lat = Double.parseDouble(parts[0]);
++                            lon = Double.parseDouble(parts[1]);
++                        } catch (Exception ignored) {
++                        }
++                    }
++                    break;
++                } catch (Exception e) {
++                    String msg = e.getMessage();
++                    errors.append("\n• ").append(endpoint)
++                            .append(" → ")
++                            .append(e.getClass().getSimpleName())
++                            .append(msg == null || msg.isEmpty()
++                                    ? "" : ": " + msg);
++                } finally {
++                    if (conn != null) conn.disconnect();
++                }
++            }
++            String ipFinal = ip;
++            String cityFinal = city;
++            String countryFinal = country;
++            String countryCodeFinal = countryCode;
++            String tzFinal = tz;
++            double latFinal = lat;
++            double lonFinal = lon;
++            String errorsFinal = errors.toString();
++            runOnUiThread(() -> {
++                if (isFinishing()) return;
++                boolean hasIp = !ipFinal.isEmpty();
++                boolean hasLocation = hasIp
++                        && !Double.isNaN(latFinal)
++                        && !Double.isNaN(lonFinal)
++                        && latFinal >= -90 && latFinal <= 90
++                        && lonFinal >= -180 && lonFinal <= 180;
++                // Apply to a copy: cancelling the summary must
++                // leave the profile untouched.
++                LcProfiles.Profile generated = p.copy();
++                generated.seed = LcProfiles.newSeed();
++                generated.presetId = preset.id;
++                generated.presetRiskAckId =
++                        tier == LcProfiles.TIER_AMAN
++                                ? generated.presetRiskAckId
++                                : preset.id;
++                String languageNote;
++                String language = LcProfiles.languageForCountry(
++                        countryCodeFinal);
++                if (!language.isEmpty()) {
++                    generated.language = language;
++                    languageNote = language + " (dari negara IP "
++                            + countryCodeFinal + ")";
++                } else {
++                    languageNote = generated.language
++                            + " (tetap; negara IP tidak dikenal/"
++                            + "Tes IP gagal)";
++                }
++                String locationNote;
++                if (hasLocation) {
++                    generated.geoLatitude = latFinal;
++                    generated.geoLongitude = lonFinal;
++                    generated.geoSet = true;
++                    generated.geoFollowProxy = true;
++                    generated.geoCity = cityFinal + ", "
++                            + countryFinal;
++                    if (!tzFinal.isEmpty()) {
++                        generated.timezone = tzFinal;
++                    }
++                    locationNote = generated.geoCity + " · "
++                            + generated.timezone + " · "
++                            + latFinal + ", " + lonFinal;
++                } else {
++                    locationNote = "tetap " + generated.timezone
++                            + " (Tes IP gagal/tanpa koordinat:"
++                            + errorsFinal + ")";
++                }
++                List<String> notes = new ArrayList<>();
++                int score = LcProfiles.consistencyScore(this,
++                        generated, notes);
++                StringBuilder summary = new StringBuilder();
++                summary.append("Badge: [")
++                        .append(LcProfiles.tierName(tier))
++                        .append("] skor ").append(score)
++                        .append("\nPerangkat: ").append(preset.label)
++                        .append(" (").append(preset.model)
++                        .append(")\nChipset/GPU: ").append(preset.soc)
++                        .append(" · ").append(preset.gpu)
++                        .append("\nLayar: ").append(preset.width)
++                        .append("×").append(preset.height)
++                        .append(" · DPR ")
++                        .append(LcProfiles.presetDprX100(this,
++                                        preset) / 100.0)
++                        .append(" · ").append(preset.cores)
++                        .append(" core · RAM ")
++                        .append(preset.deviceMemoryGb)
++                        .append("GB\nSeed baru: ")
++                        .append(generated.seed.substring(0, 8))
++                        .append("…\nBahasa: ").append(languageNote)
++                        .append("\nLokasi: ").append(locationNote)
++                        .append("\nJalur IP: ")
++                        .append(p.proxyLabel())
++                        .append(hasIp ? " · IP " + ipFinal : "");
++                if (tier != LcProfiles.TIER_AMAN) {
++                    summary.append("\nRisiko: ").append(LcProfiles
++                            .presetRiskReason(this, preset));
++                }
++                for (String note : notes) {
++                    summary.append("\n• ").append(note);
++                }
++                summary.append("\n\nSimpan + Reset Fresh juga "
++                        + "menghapus cookie/storage/history profil "
++                        + "ini saat Launch berikutnya.");
++                new AlertDialog.Builder(this)
++                        .setTitle("Ringkasan Generate ["
++                                + LcProfiles.tierName(tier) + "]")
++                        .setMessage(summary.toString())
++                        .setPositiveButton("Simpan",
++                                (dialog, which) -> {
++                                    if (!saveProfile(generated)) {
++                                        return;
++                                    }
++                                    syncGenerated(p, generated);
++                                    toast("Fingerprint baru "
++                                            + "tersimpan ["
++                                            + LcProfiles.tierName(
++                                                    tier)
++                                            + "]. Launch ulang "
++                                            + "untuk memakai.");
++                                    if (afterSave != null) {
++                                        afterSave.run();
++                                    }
++                                })
++                        .setNeutralButton("Simpan + Reset Fresh",
++                                (dialog, which) -> {
++                                    if (!saveProfile(generated)) {
++                                        return;
++                                    }
++                                    syncGenerated(p, generated);
++                                    boolean marked = LcProfiles
++                                            .markResetPending(this,
++                                                    generated.id);
++                                    toast(marked
++                                            ? "Fingerprint baru + "
++                                                    + "reset fresh "
++                                                    + "dijadwalkan. "
++                                                    + "Launch ulang."
++                                            : "Fingerprint "
++                                                    + "tersimpan, "
++                                                    + "reset gagal "
++                                                    + "dijadwalkan.");
++                                    if (afterSave != null) {
++                                        afterSave.run();
++                                    }
++                                })
++                        .setNegativeButton("Batal", null)
++                        .show();
++            });
++        }).start();
++    }
++
+     /** IP test with endpoint fallback. ipapi.co alone failed on
+      *  device (rate limit / 403) and HttpURLConnection surfaced
+      *  only the URL as the exception message, so the dialog said
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index b56002d..74cd56f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -94,8 +94,18 @@ public final class LcProfiles {
+         public boolean canvasNoise = true;
+         public boolean audioNoise = true;
+         public boolean webrtcGuard = true;
+-        /** Do Not Track: DNT header + navigator.doNotTrack. */
+-        public boolean doNotTrack = true;
++        /** WebRTC choice: "ip" (Ikut IP: proxy -> only proxied
++         *  UDP, Direct/VPN -> public interface only) or "no-udp"
++         *  (Tanpa UDP: disable_non_proxied_udp always). */
++        public String webrtcMode = "ip";
++        /** Do Not Track: DNT header + navigator.doNotTrack.
++         *  Default OFF: DNT is a rare signal on Android Chrome;
++         *  the toggle stays for profiles that want it. */
++        public boolean doNotTrack = false;
++        /** Preset id the user acknowledged the risk for. A
++         *  Berisiko/Bebas preset launches only when this equals
++         *  presetId; changing preset asks again. */
++        public String presetRiskAckId = "";
+         /** system (default, follows VPN/OS resolver, Secure DNS
+          *  off so whoer DNS matches the VPN exit) | doh (manual
+          *  Secure DNS template) | automatic (stock Chromium). */
+@@ -133,7 +143,9 @@ public final class LcProfiles {
+             o.put("canvasNoise", canvasNoise);
+             o.put("audioNoise", audioNoise);
+             o.put("webrtcGuard", webrtcGuard);
++            o.put("webrtcMode", webrtcMode);
+             o.put("doNotTrack", doNotTrack);
++            o.put("presetRiskAckId", presetRiskAckId);
+             o.put("dnsMode", dnsMode);
+             o.put("dohTemplate", dohTemplate);
+             o.put("geoCity", geoCity);
+@@ -174,7 +186,14 @@ public final class LcProfiles {
+             p.canvasNoise = o.optBoolean("canvasNoise", true);
+             p.audioNoise = o.optBoolean("audioNoise", true);
+             p.webrtcGuard = o.optBoolean("webrtcGuard", true);
+-            p.doNotTrack = o.optBoolean("doNotTrack", true);
++            p.webrtcMode = "no-udp".equals(
++                    o.optString("webrtcMode", "ip")) ? "no-udp" : "ip";
++            // Missing key (new/imported profile) defaults OFF.
++            // A stored true from before stays true: that was an
++            // explicit save under the old default and the toggle
++            // in Editor Persona turns it off.
++            p.doNotTrack = o.optBoolean("doNotTrack", false);
++            p.presetRiskAckId = o.optString("presetRiskAckId", "");
+             p.dnsMode = o.optString("dnsMode", "system");
+             if (!"doh".equals(p.dnsMode)
+                     && !"automatic".equals(p.dnsMode)) {
+@@ -210,8 +229,9 @@ public final class LcProfiles {
+             p.geoSet = geoSet; p.geoLatitude = geoLatitude;
+             p.geoLongitude = geoLongitude;
+             p.canvasNoise = canvasNoise; p.audioNoise = audioNoise;
+-            p.webrtcGuard = webrtcGuard;
++            p.webrtcGuard = webrtcGuard; p.webrtcMode = webrtcMode;
+             p.doNotTrack = doNotTrack; p.dnsMode = dnsMode;
++            p.presetRiskAckId = presetRiskAckId;
+             p.dohTemplate = dohTemplate; p.geoCity = geoCity;
+             p.proxyType = proxyType; p.proxyHost = proxyHost;
+             p.proxyPort = proxyPort; p.proxyUser = proxyUser;
+@@ -890,6 +910,215 @@ public final class LcProfiles {
+         return out;
+     }
+ 
++    // ---- Preset tiers: Aman / Berisiko / Bebas ----
++    //
++    // Aman: geometry, GPU, SoC, cores and RAM are the host's own
++    // (host preset included; on a POCO X6 that is host + POCO X6
++    // 5G + Redmi Note 13 Pro 5G = 3). Berisiko: exactly one axis
++    // differs, same geometry with another GPU or the same GPU at
++    // another geometry, cores/RAM class still the host's. Bebas:
++    // everything else. Berisiko/Bebas unlock per preset with an
++    // explicit acknowledgement (Profile.presetRiskAckId).
++
++    public static final int TIER_AMAN = 0;
++    public static final int TIER_BERISIKO = 1;
++    public static final int TIER_BEBAS = 2;
++
++    public static String tierName(int tier) {
++        return tier == TIER_AMAN ? "AMAN"
++                : (tier == TIER_BERISIKO ? "BERISIKO" : "BEBAS");
++    }
++
++    public static int presetTier(Context context, Preset preset) {
++        if ("host".equals(preset.id)
++                || presetMatchesHost(context, preset)) {
++            return TIER_AMAN;
++        }
++        Preset host = hostPreset(context);
++        boolean sameGeometry =
++                Math.min(preset.width, preset.height) == host.width
++                        && Math.max(preset.width, preset.height)
++                                == host.height;
++        boolean sameGpu = gpuMatches(preset.gpu, host.gpu);
++        boolean sameClass = preset.cores == host.cores
++                && Math.min(preset.deviceMemoryGb, 8)
++                        == Math.min(host.deviceMemoryGb, 8);
++        if (sameClass && (sameGeometry != sameGpu)) {
++            return TIER_BERISIKO;
++        }
++        return TIER_BEBAS;
++    }
++
++    /** Human risk reason for the UI, empty for Aman. */
++    public static String presetRiskReason(Context context,
++            Preset preset) {
++        int tier = presetTier(context, preset);
++        if (tier == TIER_AMAN) return "";
++        Preset host = hostPreset(context);
++        boolean sameGeometry =
++                Math.min(preset.width, preset.height) == host.width
++                        && Math.max(preset.width, preset.height)
++                                == host.height;
++        boolean sameGpu = gpuMatches(preset.gpu, host.gpu);
++        if (tier == TIER_BERISIKO && sameGeometry) {
++            return "Layar sama dengan HP ini, GPU beda ("
++                    + preset.gpu + " vs " + host.gpu + "). Caps/"
++                    + "ekstensi WebGL ditabelkan per model dan "
++                    + "di-clamp ke host; render asli tetap GPU HP.";
++        }
++        if (tier == TIER_BERISIKO && sameGpu) {
++            return "GPU sama dengan HP ini, layar beda ("
++                    + preset.width + "x" + preset.height + " vs "
++                    + host.width + "x" + host.height + "). "
++                    + "screen/DPR mengikuti preset, viewport "
++                    + "layout tetap HP ini.";
++        }
++        return "GPU, layar dan/atau kelas CPU/RAM beda dari HP ini ("
++                + preset.gpu + ", " + preset.width + "x"
++                + preset.height + ", " + preset.cores + " core, RAM "
++                + preset.deviceMemoryGb + "GB). Paling mudah "
++                + "terdeteksi tidak koheren.";
++    }
++
++    /** Presets in one tier, host first for Aman. */
++    public static List<Preset> presetsForTier(Context context,
++            int tier) {
++        List<Preset> out = new ArrayList<>();
++        if (tier == TIER_AMAN) out.add(hostPreset(context));
++        for (Preset preset : allPresets(context)) {
++            if (presetTier(context, preset) == tier) out.add(preset);
++        }
++        return out;
++    }
++
++    /** Random preset from a tier pool, avoiding |excludeId| when
++     *  the pool has another choice. Null only for an empty pool. */
++    public static Preset randomPresetForTier(Context context,
++            int tier, String excludeId) {
++        List<Preset> pool = presetsForTier(context, tier);
++        if (pool.isEmpty()) return null;
++        List<Preset> choices = new ArrayList<>();
++        for (Preset preset : pool) {
++            if (!preset.id.equals(excludeId)) choices.add(preset);
++        }
++        if (choices.isEmpty()) choices = pool;
++        return choices.get(new SecureRandom().nextInt(choices.size()));
++    }
++
++    /** Android density bucket derived for a preset: the standard
++     *  bucket nearest the panel ppi in the database. Same-geometry
++     *  presets (Aman, and Berisiko geometri sama) keep the host
++     *  bucket instead, so screen, DPR and layout viewport stay
++     *  coherent; only a different geometry gets the derived
++     *  bucket, making the screen/DPR pair match the preset
++     *  device as closely as the data allows. */
++    public static int presetDensityBucket(Context context,
++            Preset preset) {
++        Preset host = hostPreset(context);
++        boolean sameGeometry = "host".equals(preset.id)
++                || (Math.min(preset.width, preset.height) == host.width
++                        && Math.max(preset.width, preset.height)
++                                == host.height);
++        if (sameGeometry) {
++            return context.getResources().getDisplayMetrics()
++                    .densityDpi;
++        }
++        int[] buckets = {240, 280, 320, 360, 400, 420, 440, 480,
++                560, 640};
++        int best = buckets[0];
++        for (int bucket : buckets) {
++            if (Math.abs(bucket - preset.densityDpi)
++                    < Math.abs(best - preset.densityDpi)) {
++                best = bucket;
++            }
++        }
++        return best;
++    }
++
++    /** devicePixelRatio x100 for the persona switch / persona.json. */
++    public static int presetDprX100(Context context, Preset preset) {
++        Preset host = hostPreset(context);
++        boolean sameGeometry = "host".equals(preset.id)
++                || (Math.min(preset.width, preset.height) == host.width
++                        && Math.max(preset.width, preset.height)
++                                == host.height);
++        if (sameGeometry) {
++            return (int) Math.round(context.getResources()
++                    .getDisplayMetrics().density * 100.0);
++        }
++        return presetDensityBucket(context, preset) * 100 / 160;
++    }
++
++    /** Language tag for an IP country code, for Generate
++     *  Fingerprint. Empty when unknown; the caller then keeps the
++     *  profile language and says so in the summary. */
++    public static String languageForCountry(String countryCode) {
++        if (countryCode == null) return "";
++        switch (countryCode.trim().toUpperCase(Locale.US)) {
++            case "ID": return "id-ID";
++            case "MY": return "ms-MY";
++            case "SG": return "en-SG";
++            case "PH": return "en-PH";
++            case "TH": return "th-TH";
++            case "VN": return "vi-VN";
++            case "KH": return "km-KH";
++            case "MM": return "my-MM";
++            case "LA": return "lo-LA";
++            case "BN": return "ms-BN";
++            case "JP": return "ja-JP";
++            case "KR": return "ko-KR";
++            case "CN": return "zh-CN";
++            case "TW": return "zh-TW";
++            case "HK": return "zh-HK";
++            case "IN": return "en-IN";
++            case "PK": return "ur-PK";
++            case "BD": return "bn-BD";
++            case "NP": return "ne-NP";
++            case "LK": return "si-LK";
++            case "AU": return "en-AU";
++            case "NZ": return "en-NZ";
++            case "GB": case "IE": return "en-GB";
++            case "US": return "en-US";
++            case "CA": return "en-CA";
++            case "DE": case "AT": return "de-DE";
++            case "CH": return "de-CH";
++            case "NL": return "nl-NL";
++            case "BE": return "nl-BE";
++            case "FR": return "fr-FR";
++            case "ES": return "es-ES";
++            case "MX": return "es-MX";
++            case "AR": return "es-AR";
++            case "CL": return "es-CL";
++            case "CO": return "es-CO";
++            case "PE": return "es-PE";
++            case "IT": return "it-IT";
++            case "PT": return "pt-PT";
++            case "BR": return "pt-BR";
++            case "RU": return "ru-RU";
++            case "UA": return "uk-UA";
++            case "PL": return "pl-PL";
++            case "CZ": return "cs-CZ";
++            case "HU": return "hu-HU";
++            case "RO": return "ro-RO";
++            case "GR": return "el-GR";
++            case "SE": return "sv-SE";
++            case "NO": return "nb-NO";
++            case "DK": return "da-DK";
++            case "FI": return "fi-FI";
++            case "TR": return "tr-TR";
++            case "SA": case "AE": case "EG": case "IQ": case "QA":
++            case "KW": case "OM": case "JO": case "LB":
++                return "ar-" + countryCode.trim()
++                        .toUpperCase(Locale.US);
++            case "IL": return "he-IL";
++            case "IR": return "fa-IR";
++            case "ZA": return "en-ZA";
++            case "NG": return "en-NG";
++            case "KE": return "en-KE";
++            default: return "";
++        }
++    }
++
+     /** A usable seed is exactly 32 hex chars. Empty/short seeds
+      *  (e.g. from a hand-edited import) make the native persona
+      *  invalid, which silently falls back to the stock fingerprint
+@@ -907,10 +1136,10 @@ public final class LcProfiles {
+     }
+ 
+     /** Null when the profile may launch, else a user-facing reason.
+-     *  Covers the seed and the preset lock: a non-matching preset
+-     *  (different GPU/SoC/RAM/geometry than this phone) must never
+-     *  launch, and an unknown preset id must never silently become
+-     *  the host identity. */
++     *  Covers the seed and the preset tier lock: Aman launches
++     *  freely; Berisiko/Bebas launch only with an acknowledgement
++     *  recorded for that exact preset; an unknown preset id must
++     *  never silently become the host identity. */
+     public static String launchError(Context context, Profile profile) {
+         if (profile == null) return "profil kosong";
+         if (!isValidSeed(profile.seed)) {
+@@ -925,10 +1154,14 @@ public final class LcProfiles {
+             if (preset == null) {
+                 return "preset profil tidak dikenal: " + profile.presetId;
+             }
+-            if (!presetMatchesHost(context, preset)) {
+-                return "preset " + preset.label + " tidak cocok dengan "
+-                        + "GPU/SoC/RAM/layar HP ini. Pilih preset yang "
+-                        + "cocok di Life Changer.";
++            int tier = presetTier(context, preset);
++            if (tier != TIER_AMAN
++                    && !preset.id.equals(profile.presetRiskAckId)) {
++                return "preset " + preset.label + " tier "
++                        + tierName(tier) + " belum dibuka kuncinya. "
++                        + presetRiskReason(context, preset)
++                        + " Pilih preset ini di Life Changer dan "
++                        + "setujui risikonya, atau pilih preset AMAN.";
+             }
+         }
+         return null;
+@@ -948,12 +1181,22 @@ public final class LcProfiles {
+             List<String> notes) {
+         int score = 0;
+         Preset preset = presetById(context, p.presetId);
+-        if (presetMatchesHost(context, preset)) {
++        int tier = presetTier(context, preset);
++        if (tier == TIER_AMAN) {
+             score += 40;
++        } else if (tier == TIER_BERISIKO) {
++            score += 25;
++            notes.add("Preset tier BERISIKO: "
++                    + presetRiskReason(context, preset));
+         } else {
+-            notes.add("Preset " + preset.label
+-                    + " tidak cocok dengan GPU/SoC/RAM/layar HP ini "
+-                    + "dan terkunci.");
++            score += 10;
++            notes.add("Preset tier BEBAS: "
++                    + presetRiskReason(context, preset));
++        }
++        if (tier != TIER_AMAN
++                && !preset.id.equals(p.presetRiskAckId)) {
++            notes.add("Preset " + tierName(tier)
++                    + " belum di-ack; Launch terkunci.");
+         }
+         if ("direct".equals(p.proxyType)) {
+             score += 20;
+@@ -1779,13 +2022,12 @@ public final class LcProfiles {
+                 + ";" + preset.deviceMemoryGb
+                 + ";" + preset.width
+                 + ";" + preset.height
+-                // DPR from the host density, never preset.densityDpi:
+-                // that field is panel ppi (446 on a POCO X6), which
+-                // gave devicePixelRatio 2.79 and a screen.width
+-                // inconsistent with innerWidth/matchMedia. Host
+-                // density keeps CSS geometry coherent with layout.
+-                + ";" + Math.round(context.getResources()
+-                        .getDisplayMetrics().density * 100.0)
++                // DPR: host density for same-geometry presets
++                // (Aman / Berisiko geometri sama), derived density
++                // bucket for a different geometry. Never raw
++                // preset.densityDpi: that field is panel ppi (446
++                // on a POCO X6), which gave devicePixelRatio 2.79.
++                + ";" + presetDprX100(context, preset)
+                 + ";" + clean(preset.gpu)
+                 + ";" + clean(profile.language)
+                 + ";" + clean(profile.timezone)
+@@ -1806,6 +2048,18 @@ public final class LcProfiles {
+         // a template cannot smuggle extra persona fields.
+         value += ";" + clean(profile.dnsMode)
+                 + ";" + clean(profile.dohTemplate);
++        // Trailing extras: gpu_is_host (preset GPU model is the
++        // host GPU, so WebGL caps stay stock), webrtc_no_udp
++        // (profile chose Tanpa UDP), proxy_broken (wants a proxy
++        // but config invalid, WebRTC fails closed). has_proxy
++        // above is already wantsProxy(), never hasProxy().
++        boolean gpuIsHost = "host".equals(preset.id)
++                || gpuMatches(preset.gpu, hostGpu());
++        boolean proxyBroken = profile.wantsProxy()
++                && proxyConfigError(profile) != null;
++        value += ";" + (gpuIsHost ? "1" : "0")
++                + ("no-udp".equals(profile.webrtcMode) ? "1" : "0")
++                + (proxyBroken ? "1" : "0");
+         CommandLine.getInstance().appendSwitchWithValue("lc-persona", value);
+     }
+ 
+@@ -1832,11 +2086,12 @@ public final class LcProfiles {
+             JSONObject screen = new JSONObject();
+             screen.put("width", preset.width);
+             screen.put("height", preset.height);
+-            // Host density, same source as the persona switch;
+-            // preset.densityDpi is panel ppi, not a density bucket.
++            // Same DPR source as the persona switch (host density
++            // for same geometry, derived bucket otherwise).
+             screen.put("devicePixelRatio",
+-                    Math.round(context.getResources()
+-                            .getDisplayMetrics().density * 100.0) / 100.0);
++                    presetDprX100(context, preset) / 100.0);
++            screen.put("densityBucketDpi",
++                    presetDensityBucket(context, preset));
+             device.put("screen", screen);
+             if (!preset.gpu.isEmpty()) {
+                 JSONObject gpu = new JSONObject();
+@@ -1861,6 +2116,10 @@ public final class LcProfiles {
+             fp.put("canvasNoise", profile.canvasNoise);
+             fp.put("audioNoise", profile.audioNoise);
+             fp.put("webrtcGuard", profile.webrtcGuard);
++            fp.put("webrtcMode", profile.webrtcMode);
++            fp.put("doNotTrack", profile.doNotTrack);
++            fp.put("presetTier",
++                    tierName(presetTier(context, preset)));
+             fp.put("geoFollowProxy", profile.geoFollowProxy);
+             persona.put("fingerprint", fp);
+             if (profile.wantsProxy()) {
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 114a403..18dc6d5 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -171,21 +171,13 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+ 
+   prefs->webrtc_ip_handling_policy = blink::ToWebRTCIPHandlingPolicy(
+       pref_service->GetString(prefs::kWebRTCIPHandlingPolicy));
+-  // Life Changer WebRTC guard: with a proxy, only proxied UDP may
+-  // carry WebRTC so the real IP cannot leak around it; Direct (or an
+-  // external VPN) exposes only the public interface, no local IPs.
+   const base::lc::Persona& lc_persona = base::lc::GetPersona();
+   if (lc_persona.valid) {
+-    // Life Changer Do Not Track per profile: this one renderer
+-    // preference drives both the DNT request header and
+-    // navigator.doNotTrack in stock Chromium.
++    // Life Changer Do Not Track per profile (default off; the
++    // toggle is opt-in): this one renderer preference drives both
++    // the DNT request header and navigator.doNotTrack.
+     prefs->enable_do_not_track = lc_persona.do_not_track;
+   }
+-  if (lc_persona.valid && lc_persona.webrtc_guard) {
+-    prefs->webrtc_ip_handling_policy = blink::ToWebRTCIPHandlingPolicy(
+-        lc_persona.has_proxy ? "disable_non_proxied_udp"
+-                             : "default_public_interface_only");
+-  }
+ 
+   for (const base::Value& entry :
+        pref_service->GetList(prefs::kWebRTCIPHandlingUrl)) {
+@@ -221,6 +213,25 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+                  &prefs->webrtc_udp_min_port, &prefs->webrtc_udp_max_port);
+   prefs->webrtc_local_ips_allowed_urls = GetLocalIpsAllowedUrls(
+       pref_service->GetList(prefs::kWebRtcLocalIpsAllowedUrls));
++  // Life Changer WebRTC policy, applied last so no pref or
++  // per-URL override can reopen it:
++  // - persona invalid or proxy broken: fail closed,
++  //   disable_non_proxied_udp (a dead proxy / half persona must
++  //   never leak the real IP over UDP);
++  // - profile choice "Tanpa UDP": disable_non_proxied_udp always;
++  // - "Ikut IP" with a proxy (has_proxy is wantsProxy from Java,
++  //   so an incomplete proxy config counts): only proxied UDP;
++  // - "Ikut IP" Direct/external VPN: default_public_interface_only.
++  // Per-URL handling overrides and local-IP allowlists are
++  // cleared for the same reason.
++  prefs->webrtc_ip_handling_policy =
++      (!lc_persona.valid || lc_persona.proxy_broken ||
++       lc_persona.webrtc_no_udp || lc_persona.has_proxy)
++          ? blink::mojom::WebRtcIpHandlingPolicy::kDisableNonProxiedUdp
++          : blink::mojom::WebRtcIpHandlingPolicy::
++                kDefaultPublicInterfaceOnly;
++  prefs->webrtc_ip_handling_urls.clear();
++  prefs->webrtc_local_ips_allowed_urls.clear();
+   prefs->accept_languages = GetLanguageListForProfile(
+       profile, pref_service->GetString(language::prefs::kAcceptLanguages));
+   // Life Changer: renderer accept languages follow the profile, not
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index fdd85a9..abea446 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -163,6 +163,18 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
+ #if !BUILDFLAG(CHROMIUM_BRANDING)
+   brand = version_info::GetProductName();
+ #endif
++  // Life Changer: the UA string already says Chrome/<version>
++  // (GetProductNameAndVersionForUserAgent is hard-coded "Chrome/"
++  // even in Chromium-branded builds), but CHROMIUM_BRANDING drops
++  // the product brand here, leaving only Chromium + the GREASE
++  // brand in Sec-CH-UA / userAgentData.brands. That mismatch is
++  // the "Browser" red flag. With a persona, report the same
++  // three brands stock Google Chrome does: Google Chrome,
++  // Chromium and the stock GREASE brand, all at the real
++  // major/full version, shuffled by the stock seed logic.
++  if (base::lc::GetPersona().valid) {
++    brand = "Google Chrome";
++  }
+ 
+   std::string brand_version =
+       output_version_type == blink::UserAgentBrandVersionType::kFullVersion
+@@ -641,6 +653,12 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+       GetUserAgentBrandMajorVersionListInternal(std::nullopt);
+   metadata.mobile = GetMobileBitForUAMetadata();
+   metadata.platform = GetPlatformForUAMetadata();
++  // Life Changer: persona is always an Android phone, whatever
++  // the host form factor switches say.
++  if (base::lc::GetPersona().valid) {
++    metadata.mobile = true;
++    metadata.platform = "Android";
++  }
+ 
+   // For users providing a valid user-agent override via the command line:
+   // If kUACHOverrideBlank is enabled, set user-agent metadata with the
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 307933a..281fd20 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1540,11 +1540,20 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+             if (pixel[3] != 255) {
+               continue;
+             }
++            const int lc_r = pixel[lc_bgra ? 2 : 0];
++            const int lc_g = pixel[1];
++            const int lc_b = pixel[lc_bgra ? 0 : 2];
+             for (int channel = 0; channel < 3; ++channel) {
+               // Semantic RGB channel, independent of byte order.
+               const int semantic = lc_bgra ? 2 - channel : channel;
+               int delta = base::lc::PixelNoiseDelta(
+-                  0xca11a5ull, sx + x, sy + y, semantic);
++                  0xca11a5ull, sx + x, sy + y, lc_r, lc_g, lc_b,
++                  semantic, 3);
++              if (pixel[channel] == 0 && delta < 0) {
++                delta = 1;
++              } else if (pixel[channel] == 255 && delta > 0) {
++                delta = -1;
++              }
+               int value = static_cast<int>(pixel[channel]) + delta;
+               if (value < 0) {
+                 value = 0;
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index d223e8c..6187c95 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -594,14 +594,11 @@ void OfflineAudioContext::OnChunkRendered() {
+       base::span<float> samples = data->AsSpan();
+       for (size_t i = 0; i < samples.size(); ++i) {
+         if (samples[i] != 0) {
+-          double factor =
+-              1.0 + (static_cast<int>(base::lc::NoiseHash(
+-                                          0xa0d11ull,
+-                                          static_cast<int64_t>(i),
+-                                          static_cast<int64_t>(channel)) %
+-                                      2001) -
+-                     1000) /
+-                        100000.0;
++          // Sparse and gentle: ~1/32 of samples move, by at most
++          // 0.1% (was: every sample, up to 1%).
++          const double factor = base::lc::AudioNoiseFactor(
++              0xa0d11ull, static_cast<int64_t>(i),
++              static_cast<int64_t>(channel));
+           samples[i] = static_cast<float>(samples[i] * factor);
+         }
+       }
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index 4cc196c..7fe0e80 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -127,18 +127,10 @@ void RealtimeAnalyser::GetFloatFrequencyData(DOMFloat32Array* destination_array,
+   if (len > 0) {
+     base::span<float> destination = destination_array->AsSpan();
+     for (unsigned i = 0; i < len; ++i) {
++      // No per-bin noise here: the input samples were perturbed
++      // once in WriteInput, so frequency and time domain derive
++      // from the same signal and cannot disagree.
+       float linear_value = magnitude_buffer_[i];
+-      // Life Changer audio noise: deterministic per-seed factor per
+-      // bin, identical in the float and byte paths.
+-      if (base::lc::GetPersona().valid &&
+-          base::lc::GetPersona().audio_noise && linear_value > 0) {
+-        double factor = 1.0 + (static_cast<int>(
+-                                   base::lc::NoiseHash(0xa0d10ull, i, 0) %
+-                                   2001) -
+-                               1000) /
+-                                  100000.0;
+-        linear_value = static_cast<float>(linear_value * factor);
+-      }
+       const double db_mag = audio_utilities::LinearToDecibels(linear_value);
+       destination[i] = static_cast<float>(db_mag);
+     }
+@@ -171,18 +163,10 @@ void RealtimeAnalyser::GetByteFrequencyData(DOMUint8Array* destination_array,
+ 
+     base::span<unsigned char> destination = destination_array->AsSpan();
+     for (unsigned i = 0; i < len; ++i) {
++      // No per-bin noise here: the input samples were perturbed
++      // once in WriteInput, so frequency and time domain derive
++      // from the same signal and cannot disagree.
+       float linear_value = magnitude_buffer_[i];
+-      // Life Changer audio noise: deterministic per-seed factor per
+-      // bin, identical in the float and byte paths.
+-      if (base::lc::GetPersona().valid &&
+-          base::lc::GetPersona().audio_noise && linear_value > 0) {
+-        double factor = 1.0 + (static_cast<int>(
+-                                   base::lc::NoiseHash(0xa0d10ull, i, 0) %
+-                                   2001) -
+-                               1000) /
+-                                  100000.0;
+-        linear_value = static_cast<float>(linear_value * factor);
+-      }
+       const double db_mag = audio_utilities::LinearToDecibels(linear_value);
+ 
+       // The range m_minDecibels to m_maxDecibels will be scaled to byte values
+@@ -285,6 +269,25 @@ void RealtimeAnalyser::WriteInput(AudioBus* bus, uint32_t frames_to_process) {
+         .first(src.size() - frames_to_end)
+         .copy_from(src.subspan(frames_to_end));
+   }
++  // Life Changer audio noise, applied once to the stored input
++  // samples: getFloat/ByteTimeDomainData read this buffer and
++  // DoFFTAnalysis FFTs it, so both domains stay consistent (the
++  // old scheme noised only frequency bins, up to 1% each, and left
++  // time domain stock). Sparse and gentle via AudioNoiseFactor,
++  // keyed by ring-buffer position so a position always perturbs
++  // the same way for this seed.
++  if (base::lc::GetPersona().valid &&
++      base::lc::GetPersona().audio_noise) {
++    for (size_t i = 0; i < src.size(); ++i) {
++      const unsigned position =
++          (write_index + static_cast<unsigned>(i)) % kInputBufferSize;
++      float& sample = input_buffer_[position];
++      if (sample != 0) {
++        sample = static_cast<float>(
++            sample * base::lc::AudioNoiseFactor(0xa0d10ull, position, 0));
++      }
++    }
++  }
+   SetWriteIndex((write_index + src.size()) % kInputBufferSize);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index 17d4241..a12fc0b 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -4941,6 +4941,13 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+   }
+   switch (pname) {
+     case GL_SHADING_LANGUAGE_VERSION: {
++      // Life Changer: canonical ANGLE strings (see WebGL1 path);
++      // host driver strings name the real GPU vendor/version.
++      if (base::lc::GetPersona().valid) {
++        return WebGLAny(script_state,
++                        String("WebGL GLSL ES 3.00 (OpenGL ES GLSL ES "
++                               "3.00 Chromium)"));
++      }
+       return WebGLAny(
+           script_state,
+           StrCat({"WebGL GLSL ES 3.00 (",
+@@ -4948,6 +4955,10 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+                   ")"}));
+     }
+     case GL_VERSION:
++      if (base::lc::GetPersona().valid) {
++        return WebGLAny(script_state,
++                        String("WebGL 2.0 (OpenGL ES 3.0 Chromium)"));
++      }
+       return WebGLAny(
+           script_state,
+           StrCat({"WebGL 2.0 (", String(ContextGL()->GetString(GL_VERSION)),
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 68680b3..398c51a 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -363,14 +363,25 @@ void LcNoiseReadPixels(uint8_t* data,
+       if (alpha_channel >= 0 && pixel[alpha_channel] != 255) {
+         continue;
+       }
++      const int lc_colour_channels =
++          alpha_channel >= 0 ? channels - 1 : channels;
++      const int lc_r = pixel[0];
++      const int lc_g = lc_colour_channels > 1 ? pixel[1] : 0;
++      const int lc_b = lc_colour_channels > 2 ? pixel[2] : 0;
+       for (int channel = 0; channel < channels; ++channel) {
+         if (channel == alpha_channel) {
+           continue;
+         }
+         // Channel index is already semantic here (GL order is
+         // R,G,B[,A]; luminance rides the R slot).
+-        int delta = base::lc::PixelNoiseDelta(0x12ead5ull, x + col,
+-                                              y + row, channel);
++        int delta = base::lc::PixelNoiseDelta(
++            0x12ead5ull, x + col, y + row, lc_r, lc_g, lc_b, channel,
++            lc_colour_channels);
++        if (pixel[channel] == 0 && delta < 0) {
++          delta = 1;
++        } else if (pixel[channel] == 255 && delta > 0) {
++          delta = -1;
++        }
+         int value = static_cast<int>(pixel[channel]) + delta;
+         if (value < 0) {
+           value = 0;
+@@ -4485,6 +4496,13 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+     case GL_SCISSOR_TEST:
+       return GetBooleanParameter(script_state, pname);
+     case GL_SHADING_LANGUAGE_VERSION:
++      // Life Changer: canonical ANGLE string; the host driver
++      // shading-language string names the real GPU vendor/version.
++      if (base::lc::GetPersona().valid) {
++        return WebGLAny(script_state,
++                        String("WebGL GLSL ES 1.0 (OpenGL ES GLSL ES "
++                               "1.0 Chromium)"));
++      }
+       return WebGLAny(
+           script_state,
+           StrCat({"WebGL GLSL ES 1.0 (",
+@@ -4547,6 +4565,14 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+     case GL_VENDOR:
+       return WebGLAny(script_state, String("WebKit"));
+     case GL_VERSION:
++      // Life Changer: canonical ANGLE string, as stock Chrome on
++      // Android reports; the host GL_VERSION carries the real
++      // driver version (e.g. an Adreno V@ build) under a preset
++      // GPU of another family.
++      if (base::lc::GetPersona().valid) {
++        return WebGLAny(script_state,
++                        String("WebGL 1.0 (OpenGL ES 2.0 Chromium)"));
++      }
+       return WebGLAny(
+           script_state,
+           StrCat({"WebGL 1.0 (", String(ContextGL()->GetString(GL_VERSION)),
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 36cc5f5..85eb14f 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -37,6 +37,7 @@
+ #include "base/byte_size.h"
+ #include "base/debug/alias.h"
+ #include "base/feature_list.h"
++#include "base/lc_persona.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/escape.h"
+@@ -303,6 +304,16 @@ void FontCache::CrashWithFontInfo(const FontDescription* font_description) {
+ sk_sp<SkTypeface> FontCache::CreateTypefaceFromUniqueName(
+     const FontFaceCreationParams& creation_params) {
+   const AtomicString& unique_name = creation_params.Family();
++#if BUILDFLAG(IS_ANDROID)
++  // Life Changer font guard, local() path: a unique name that is
++  // not a stock Android family (style suffix allowed) must not
++  // resolve, or @font-face local('OEM Font') probes vendor fonts
++  // around the family guard in CreateTypeface.
++  if (base::lc::GetPersona().valid && !unique_name.empty() &&
++      !base::lc::FontFamilyAllowed(unique_name.Utf8())) {
++    return nullptr;
++  }
++#endif
+   // A null or empty name cannot match a font unique name, and must not be used
+   // as a cache key either: `DeprecatedCaseFoldingHashTraits` does not support
+   // null strings.
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index 7a14e4b..c610f1f 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -300,54 +300,13 @@ sk_sp<SkTypeface> FontCache::CreateTypeface(
+ #if BUILDFLAG(IS_ANDROID)
+   // Life Changer font guard: only stock Android families resolve
+   // for web content, so OEM/vendor fonts on the host cannot be
+-  // probed to identify the real device. Generic families, Roboto,
+-  // the Noto families and the last-resort names always pass.
+-  // Family matching is ASCII case-insensitive (CSS and Skia's Android
+-  // font manager both are), stock AOSP aliases (Arial/Helvetica ->
+-  // Roboto, Times/Georgia -> Noto Serif, Courier -> Cutive Mono, ...)
+-  // pass, and prefixes must end at a word boundary so an OEM family
+-  // like "RobotoFlexOEM" cannot sneak past on the Roboto prefix.
+-  if (base::lc::GetPersona().valid && !name.empty()) {
+-    std::string lc_name = name;
+-    for (char& c : lc_name) {
+-      if (c >= 'A' && c <= 'Z') {
+-        c = static_cast<char>(c - 'A' + 'a');
+-      }
+-    }
+-    auto lc_family = [&lc_name](const char* prefix) {
+-      const size_t len = std::string(prefix).size();
+-      return lc_name.size() >= len &&
+-             lc_name.compare(0, len, prefix) == 0 &&
+-             (lc_name.size() == len || lc_name[len] == ' ' ||
+-              lc_name[len] == '-');
+-    };
+-    bool lc_allowed =
+-        lc_family("roboto") || lc_family("noto") ||
+-        lc_family("droid") || lc_family("cutive") ||
+-        lc_name == "sans-serif" || lc_name == "serif" ||
+-        lc_name == "monospace" || lc_name == "sans" ||
+-        lc_name == "arial" || lc_name == "helvetica" ||
+-        lc_name == "helvetica neue" || lc_name == "tahoma" ||
+-        lc_name == "verdana" || lc_name == "times" ||
+-        lc_name == "times new roman" || lc_name == "georgia" ||
+-        lc_name == "palatino" || lc_name == "baskerville" ||
+-        lc_name == "courier" || lc_name == "courier new" ||
+-        lc_name == "monaco" || lc_name == "cursive" ||
+-        lc_name == "fantasy" || lc_name == "casual" ||
+-        lc_name == "system-ui" || lc_name == "ui-sans-serif" ||
+-        lc_name == "ui-serif" || lc_name == "ui-monospace" ||
+-        lc_name == "ui-rounded" || lc_name == "emoji" ||
+-        lc_name == "math" || lc_name == "fangsong" ||
+-        lc_name == "sans-serif-condensed" ||
+-        lc_name == "sans-serif-light" ||
+-        lc_name == "sans-serif-medium" ||
+-        lc_name == "sans-serif-thin" ||
+-        lc_name == "sans-serif-black" ||
+-        lc_name == "sans-serif-monospace" ||
+-        lc_name == "serif-monospace";
+-    if (!lc_allowed) {
+-      return nullptr;
+-    }
++  // probed to identify the real device. Exact allowlist in
++  // base::lc::FontFamilyAllowed (generics, Roboto, Noto script
++  // families, Droid, Cutive Mono, AOSP aliases); no prefix
++  // matching, so "Roboto Flex" / "Noto Sans <OEM>" stay blocked.
++  if (base::lc::GetPersona().valid && !name.empty() &&
++      !base::lc::FontFamilyAllowed(name)) {
++    return nullptr;
+   }
+ #endif
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index 4881117..bc951bd 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -53,8 +53,8 @@ namespace blink {
+ namespace {
+ 
+ // Life Changer canvas noise: returns a perturbed copy of |pixmap|
+-// (deterministic per seed and absolute pixel coordinate, +-1 on
+-// colour channels of opaque pixels only), or an empty pixmap when
++// (sparse: ~1/32 of opaque pixels, one colour channel +-1, keyed
++// by seed, absolute coordinate and colour), or an empty pixmap when
+ // the persona/toggle is off or the format is not 8-bit RGBA/BGRA.
+ // The original snapshot pixels are never mutated.
+ SkPixmap LcPerturbedPixmap(const SkPixmap& pixmap,
+@@ -80,10 +80,20 @@ SkPixmap LcPerturbedPixmap(const SkPixmap& pixmap,
+       if (pixel[3] != 255) {
+         continue;
+       }
++      const int lc_r = pixel[lc_bgra ? 2 : 0];
++      const int lc_g = pixel[1];
++      const int lc_b = pixel[lc_bgra ? 0 : 2];
+       for (int channel = 0; channel < 3; ++channel) {
+         const int semantic = lc_bgra ? 2 - channel : channel;
+-        int delta =
+-            base::lc::PixelNoiseDelta(0xca11a5ull, x, y, semantic);
++        int delta = base::lc::PixelNoiseDelta(0xca11a5ull, x, y, lc_r,
++                                              lc_g, lc_b, semantic, 3);
++        // Step inward at the rails so a selected pixel always
++        // actually moves (0 -> 1, 255 -> 254), never clamps away.
++        if (pixel[channel] == 0 && delta < 0) {
++          delta = 1;
++        } else if (pixel[channel] == 255 && delta > 0) {
++          delta = -1;
++        }
+         int value = static_cast<int>(pixel[channel]) + delta;
+         if (value < 0) {
+           value = 0;
