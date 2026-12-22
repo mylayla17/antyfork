@@ -1,0 +1,723 @@
+# Life Changer audit v3: rebased 0008 C++ / fingerprint audit
+# Fixed against real Chromium 159.0.8154.112 + 0001-0007:
+# - Fixed hunk contexts for profile_network_context_service.cc and renderer_preferences_util.cc
+# - Reverted fatal compile regressions in battery_manager.cc (BatteryStatus takes base::TimeDelta)
+#   and media_devices.cc / user_media_processor.cc (FacingMode uses kUser / kEnvironment)
+# - Fixed ICU include path in timezone_controller.cc + isBogus() guard
+# - Made LcProfiles.hostGpu() probe on a dedicated thread without eglTerminate(EGL_DEFAULT_DISPLAY)
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index 8d747d1..6be7ef5 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -104,6 +104,82 @@ const Persona& GetPersona() {
+   return *persona;
+ }
+ 
++namespace {
++
++std::string LowerAscii(std::string value) {
++  for (char& c : value) {
++    if (c >= 'A' && c <= 'Z') {
++      c = static_cast<char>(c - 'A' + 'a');
++    }
++  }
++  return value;
++}
++
++}  // namespace
++
++std::string AcceptLanguages() {
++  const Persona& persona = GetPersona();
++  if (!persona.valid) {
++    return std::string();
++  }
++  // Sanitize to a plain BCP-47-ish tag; anything else is unusable
++  // in a header and in navigator.languages alike.
++  std::string language;
++  for (char c : persona.language) {
++    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                    (c >= '0' && c <= '9') || c == '-';
++    if (!ok) {
++      return std::string();
++    }
++    language.push_back(c);
++  }
++  if (language.size() < 2 || language.front() == '-' ||
++      language.back() == '-') {
++    return std::string();
++  }
++  const size_t dash = language.find('-');
++  const std::string primary =
++      dash == std::string::npos ? language : language.substr(0, dash);
++  std::string out = language;
++  const auto append_if_new = [&out](const std::string& tag) {
++    const std::string haystack = "," + LowerAscii(out) + ",";
++    if (haystack.find("," + LowerAscii(tag) + ",") ==
++        std::string::npos) {
++      out += "," + tag;
++    }
++  };
++  append_if_new(primary);
++  append_if_new("en-US");
++  append_if_new("en");
++  return out;
++}
++
++std::string PlatformVersion() {
++  const Persona& persona = GetPersona();
++  if (!persona.valid || persona.android_version.empty()) {
++    return std::string();
++  }
++  // Preset versions are "12"/"13"/"14" (occasionally "12.1"); stock
++  // Chrome reports platformVersion as "%d.%d.%d" of the OS version.
++  int components = 1;
++  for (char c : persona.android_version) {
++    if (c == '.') {
++      ++components;
++    } else if (c < '0' || c > '9') {
++      return std::string();
++    }
++  }
++  if (components > 3) {
++    return std::string();
++  }
++  std::string out = persona.android_version;
++  while (components < 3) {
++    out += ".0";
++    ++components;
++  }
++  return out;
++}
++
+ uint64_t NoiseHash(uint64_t salt, int64_t x, int64_t y) {
+   uint64_t z = SeedHash() + salt + 0x9e3779b97f4a7c15ull;
+   z ^= static_cast<uint64_t>(x) * 0xbf58476d1ce4e5b9ull;
+diff --git a/base/lc_persona.h b/base/lc_persona.h
+index 29e6a1e..3ed9a3a 100644
+--- a/base/lc_persona.h
++++ b/base/lc_persona.h
+@@ -55,6 +55,19 @@ struct BASE_EXPORT Persona {
+ 
+ BASE_EXPORT const Persona& GetPersona();
+ 
++// Accept-Language / navigator.languages list for the profile, e.g.
++// "id-ID,id,en-US,en" or "fil-PH,fil,en-US,en" (primary subtag is
++// the part before '-', never a fixed 2-char truncation). Empty when
++// there is no valid persona or no usable language; callers then
++// keep stock behaviour. One helper so the HTTP header, renderer
++// preferences and navigator.language(s) cannot drift apart.
++BASE_EXPORT std::string AcceptLanguages();
++
++// Client Hints platformVersion for the preset Android version in
++// stock shape ("14" -> "14.0.0"). Empty when there is no valid
++// persona or the preset version is unusable.
++BASE_EXPORT std::string PlatformVersion();
++
+ // Deterministic 64-bit hash of seed + salt + coordinates. Same
+ // persona and same input always produce the same value, in every
+ // process and every session; a different seed produces an unrelated
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index 39d83a0..3c91494 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -10,6 +10,12 @@ import android.app.PendingIntent;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.net.Uri;
++import android.opengl.EGL14;
++import android.opengl.EGLConfig;
++import android.opengl.EGLContext;
++import android.opengl.EGLDisplay;
++import android.opengl.EGLSurface;
++import android.opengl.GLES20;
+ import android.os.Build;
+ import android.os.Handler;
+ import android.os.Looper;
+@@ -43,8 +49,10 @@ import javax.crypto.SecretKeyFactory;
+ import javax.crypto.spec.GCMParameterSpec;
+ import javax.crypto.spec.PBEKeySpec;
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.Map;
+ 
+ /**
+  * Life Changer core: profile registry, adaptive preset database,
+@@ -574,6 +582,210 @@ public final class LcProfiles {
+         return out;
+     }
+ 
++    /** Nominal RAM bucket for a totalMem reading. totalMem is
++     *  always below the marketed size (an 8 GB phone reports about
++     *  7.3 GiB), so bucket upward to the next standard size instead
++     *  of rounding, which called that phone 7 GB. */
++    private static int ramBucketGb(long totalMem) {
++        double gib = totalMem / 1073741824.0;
++        int[] buckets = {2, 3, 4, 6, 8, 12, 16};
++        for (int bucket : buckets) {
++            if (gib <= bucket) return bucket;
++        }
++        return 16;
++    }
++
++    private static String sHostGpu;
++
++    /** Host GL_RENDERER string (e.g. "Adreno (TM) 710"), read once
++     *  through a 1x1 EGL pbuffer and cached for the process. ""
++     *  when EGL is unavailable; preset matching then fails closed
++     *  for every non-host preset instead of guessing. */
++    private static String hostGpu() {
++        if (sHostGpu != null) return sHostGpu;
++        final String[] result = {""};
++        // Query EGL on a fresh short-lived thread so we never disturb
++        // HWUI's active EGL context on the UI thread, and never call
++        // eglTerminate on EGL_DEFAULT_DISPLAY (shared process-wide).
++        Thread probe = new Thread(() -> {
++            EGLDisplay display = EGL14.EGL_NO_DISPLAY;
++            EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
++            EGLSurface surface = EGL14.EGL_NO_SURFACE;
++            try {
++                display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
++                int[] version = new int[2];
++                if (display != EGL14.EGL_NO_DISPLAY
++                        && EGL14.eglInitialize(display, version, 0,
++                                version, 1)) {
++                    int[] configAttribs = {
++                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
++                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
++                        EGL14.EGL_NONE};
++                    EGLConfig[] configs = new EGLConfig[1];
++                    int[] numConfigs = new int[1];
++                    if (EGL14.eglChooseConfig(display, configAttribs, 0,
++                            configs, 0, 1, numConfigs, 0)
++                            && numConfigs[0] > 0) {
++                        int[] contextAttribs = {
++                            EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
++                            EGL14.EGL_NONE};
++                        eglContext = EGL14.eglCreateContext(display,
++                                configs[0], EGL14.EGL_NO_CONTEXT,
++                                contextAttribs, 0);
++                        int[] surfaceAttribs = {
++                            EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1,
++                            EGL14.EGL_NONE};
++                        surface = EGL14.eglCreatePbufferSurface(display,
++                                configs[0], surfaceAttribs, 0);
++                        if (eglContext != EGL14.EGL_NO_CONTEXT
++                                && surface != EGL14.EGL_NO_SURFACE
++                                && EGL14.eglMakeCurrent(display, surface,
++                                        surface, eglContext)) {
++                            String value =
++                                    GLES20.glGetString(GLES20.GL_RENDERER);
++                            if (value != null) result[0] = value.trim();
++                        }
++                    }
++                }
++            } catch (Throwable ignored) {
++                result[0] = "";
++            } finally {
++                try {
++                    if (display != EGL14.EGL_NO_DISPLAY) {
++                        EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE,
++                                EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
++                        if (surface != EGL14.EGL_NO_SURFACE) {
++                            EGL14.eglDestroySurface(display, surface);
++                        }
++                        if (eglContext != EGL14.EGL_NO_CONTEXT) {
++                            EGL14.eglDestroyContext(display, eglContext);
++                        }
++                    }
++                } catch (Throwable ignored) {
++                }
++            }
++        }, "lc-gpu-probe");
++        try {
++            probe.start();
++            probe.join(2000);
++        } catch (InterruptedException ignored) {
++            Thread.currentThread().interrupt();
++        }
++        sHostGpu = result[0];
++        return result[0];
++    }
++
++    /** GPU identity reduced to the model token, so preset strings
++     *  ("Mali-G615 MC6", "Adreno (TM) 710", "PowerVR GE8320") compare
++     *  equal to host GL_RENDERER spellings ("Mali-G615",
++     *  "Adreno (TM) 710", "PowerVR Rogue GE8320",
++     *  "Samsung Xclipse 530"). */
++    private static String normalizeGpu(String gpu) {
++        if (gpu == null) return "";
++        String normalized = gpu.toLowerCase(Locale.US)
++                .replaceAll("[^a-z0-9]", "")
++                .replace("rogue", "")
++                .replace("samsung", "");
++        // Mali/Immortalis core-count suffix (MC6, MP4, ...) is a
++        // variant detail GL_RENDERER often omits; the model number
++        // before it is the identity that must match.
++        return normalized.replaceAll("(mc|mp)[0-9]+$", "");
++    }
++
++    private static boolean gpuMatches(String presetGpu, String hostGpu) {
++        String preset = normalizeGpu(presetGpu);
++        String host = normalizeGpu(hostGpu);
++        return !preset.isEmpty() && preset.equals(host);
++    }
++
++    /** Build.SOC_MODEL code -> preset SoC names on that die. Codes
++     *  are what vendors actually report (SM7435, MT6897, s5e8845);
++     *  several marketing names can share one die (Snapdragon
++     *  680/685, Helio G99 variants, Unisoc T606/T612). */
++    private static final Map<String, String[]> SOC_MODEL_MAP =
++            new HashMap<>();
++    static {
++        SOC_MODEL_MAP.put("sm4450", new String[] {"Snapdragon 4 Gen 2"});
++        SOC_MODEL_MAP.put("sm6225",
++                new String[] {"Snapdragon 680", "Snapdragon 685"});
++        SOC_MODEL_MAP.put("sm6375", new String[] {"Snapdragon 695"});
++        SOC_MODEL_MAP.put("sm6450", new String[] {"Snapdragon 6 Gen 1"});
++        SOC_MODEL_MAP.put("sm7325", new String[] {"Snapdragon 778G"});
++        SOC_MODEL_MAP.put("sm7435", new String[] {"Snapdragon 7s Gen 2"});
++        SOC_MODEL_MAP.put("sm7475", new String[] {"Snapdragon 7+ Gen 2"});
++        SOC_MODEL_MAP.put("sm7550", new String[] {"Snapdragon 7 Gen 3"});
++        SOC_MODEL_MAP.put("sm8550", new String[] {"Snapdragon 8 Gen 2"});
++        SOC_MODEL_MAP.put("sm8635", new String[] {"Snapdragon 8s Gen 3"});
++        SOC_MODEL_MAP.put("sm8650", new String[] {"Snapdragon 8 Gen 3"});
++        SOC_MODEL_MAP.put("mt6765", new String[] {"Helio G37"});
++        SOC_MODEL_MAP.put("mt6769",
++                new String[] {"Helio G85", "Helio G81 Ultra"});
++        SOC_MODEL_MAP.put("mt8781", new String[] {"Helio G99",
++                "Helio G99 Ultra", "Helio G99 Ultimate"});
++        SOC_MODEL_MAP.put("mt6833", new String[] {"Dimensity 6080"});
++        SOC_MODEL_MAP.put("mt6835", new String[] {"Dimensity 6100+"});
++        SOC_MODEL_MAP.put("mt6855", new String[] {"Dimensity 7020"});
++        SOC_MODEL_MAP.put("mt6877",
++                new String[] {"Dimensity 1080", "Dimensity 7050"});
++        SOC_MODEL_MAP.put("mt6878", new String[] {"Dimensity 7300 Ultra",
++                "Dimensity 7300 Energy"});
++        SOC_MODEL_MAP.put("mt6893", new String[] {"Dimensity 8020"});
++        SOC_MODEL_MAP.put("mt6896", new String[] {"Dimensity 8200 Ultra",
++                "Dimensity 8200 Ultimate"});
++        SOC_MODEL_MAP.put("mt6897", new String[] {"Dimensity 8300 Ultra"});
++        SOC_MODEL_MAP.put("mt6983", new String[] {"Dimensity 9000"});
++        SOC_MODEL_MAP.put("mt6989", new String[] {"Dimensity 9300"});
++        SOC_MODEL_MAP.put("s5e8825", new String[] {"Exynos 1280"});
++        SOC_MODEL_MAP.put("s5e8835", new String[] {"Exynos 1380"});
++        SOC_MODEL_MAP.put("s5e8845", new String[] {"Exynos 1480"});
++        SOC_MODEL_MAP.put("s5e9925", new String[] {"Exynos 2200"});
++        SOC_MODEL_MAP.put("s5e9945", new String[] {"Exynos 2400"});
++        SOC_MODEL_MAP.put("gs101", new String[] {"Tensor"});
++        SOC_MODEL_MAP.put("gs201", new String[] {"Tensor G2"});
++        SOC_MODEL_MAP.put("zuma", new String[] {"Tensor G3"});
++        SOC_MODEL_MAP.put("ums9230",
++                new String[] {"Unisoc T606", "Unisoc T612"});
++    }
++
++    private static boolean socMatches(String presetSoc) {
++        if (presetSoc == null || presetSoc.isEmpty()) return false;
++        String model = Build.VERSION.SDK_INT >= 31
++                        && Build.SOC_MODEL != null
++                ? Build.SOC_MODEL.trim() : "";
++        String maker = Build.VERSION.SDK_INT >= 31
++                        && Build.SOC_MANUFACTURER != null
++                ? Build.SOC_MANUFACTURER.trim().toLowerCase(Locale.US)
++                : "";
++        if (!model.isEmpty()) {
++            if (model.equalsIgnoreCase(presetSoc)) return true;
++            String code = model.toLowerCase(Locale.US)
++                    .replaceAll("[^a-z0-9]", "");
++            String[] allowed = SOC_MODEL_MAP.get(code);
++            if (allowed != null) {
++                for (String soc : allowed) {
++                    if (soc.equalsIgnoreCase(presetSoc)) return true;
++                }
++                return false;
++            }
++        }
++        // Unknown SoC code (or pre-API-31): the vendor must still
++        // agree. Geometry, cores, RAM and the exact GPU model have
++        // already matched, so this never widens to another family.
++        String preset = presetSoc.toLowerCase(Locale.US);
++        if (preset.startsWith("snapdragon")) {
++            return maker.contains("qualcomm");
++        }
++        if (preset.startsWith("dimensity") || preset.startsWith("helio")) {
++            return maker.contains("mediatek");
++        }
++        if (preset.startsWith("exynos")) return maker.contains("samsung");
++        if (preset.startsWith("tensor")) return maker.contains("google");
++        if (preset.startsWith("unisoc")) {
++            return maker.contains("unisoc") || maker.contains("spreadtrum");
++        }
++        return false;
++    }
++
+     public static Preset hostPreset(Context context) {
+         DisplayMetrics dm = context.getResources().getDisplayMetrics();
+         int ramGb = 8;
+@@ -584,8 +796,7 @@ public final class LcProfiles {
+                 ActivityManager.MemoryInfo mi =
+                         new ActivityManager.MemoryInfo();
+                 am.getMemoryInfo(mi);
+-                ramGb = (int) Math.max(2, Math.min(8,
+-                        Math.round(mi.totalMem / 1073741824.0)));
++                ramGb = ramBucketGb(mi.totalMem);
+             }
+         } catch (Exception ignored) {
+         }
+@@ -593,7 +804,7 @@ public final class LcProfiles {
+                     ? Build.SOC_MODEL : "";
+         return new Preset("host",
+                 Build.MANUFACTURER + " " + Build.MODEL + " (HP ini)",
+-                Build.MANUFACTURER, Build.MODEL, soc, "",
++                Build.MANUFACTURER, Build.MODEL, soc, hostGpu(),
+                 Math.min(dm.widthPixels, dm.heightPixels),
+                 Math.max(dm.widthPixels, dm.heightPixels),
+                 dm.densityDpi, Runtime.getRuntime().availableProcessors(),
+@@ -603,28 +814,82 @@ public final class LcProfiles {
+                         + "Mobile Safari/537.36");
+     }
+ 
+-    /** A preset matches this host when its screen geometry and core
+-     *  count are the host's own: the persona then never asks the
+-     *  hardware to pretend to be a different class of device. */
++    /** A preset matches this host only when screen geometry, core
++     *  count, RAM bucket, GPU model and SoC are the host's own: the
++     *  persona then never asks the hardware to pretend to be a
++     *  different class of device. The preset densityDpi field is
++     *  panel ppi, not an Android density bucket, so it is not
++     *  compared here; devicePixelRatio comes from the host density
++     *  (see appendPersonaSwitch). RAM compares capped at 8 GB, the
++     *  deviceMemory ceiling sites can observe. */
+     public static boolean presetMatchesHost(Context context, Preset preset) {
+         if ("host".equals(preset.id)) return true;
+         Preset host = hostPreset(context);
+         int pw = Math.min(preset.width, preset.height);
+         int ph = Math.max(preset.width, preset.height);
+         return pw == host.width && ph == host.height
+-                && Math.abs(preset.densityDpi - host.densityDpi) <= 30
+-                && preset.cores == host.cores;
++                && preset.cores == host.cores
++                && Math.min(preset.deviceMemoryGb, 8)
++                        == Math.min(host.deviceMemoryGb, 8)
++                && gpuMatches(preset.gpu, host.gpu)
++                && socMatches(preset.soc);
+     }
+ 
++    /** Non-host presets that match this phone. A new profile
++     *  defaults to the first of these, never to the real phone
++     *  identity; "host" remains selectable explicitly. */
+     public static List<Preset> matchingPresets(Context context) {
+         List<Preset> out = new ArrayList<>();
+-        out.add(hostPreset(context));
+         for (Preset p : allPresets(context)) {
+             if (presetMatchesHost(context, p)) out.add(p);
+         }
+         return out;
+     }
+ 
++    /** A usable seed is exactly 32 hex chars. Empty/short seeds
++     *  (e.g. from a hand-edited import) make the native persona
++     *  invalid, which silently falls back to the stock fingerprint
++     *  and disables the WebRTC guard, so they are rejected. */
++    public static boolean isValidSeed(String seed) {
++        if (seed == null || seed.length() != 32) return false;
++        for (int i = 0; i < seed.length(); i++) {
++            char c = seed.charAt(i);
++            boolean hex = (c >= '0' && c <= '9')
++                    || (c >= 'a' && c <= 'f')
++                    || (c >= 'A' && c <= 'F');
++            if (!hex) return false;
++        }
++        return true;
++    }
++
++    /** Null when the profile may launch, else a user-facing reason.
++     *  Covers the seed and the preset lock: a non-matching preset
++     *  (different GPU/SoC/RAM/geometry than this phone) must never
++     *  launch, and an unknown preset id must never silently become
++     *  the host identity. */
++    public static String launchError(Context context, Profile profile) {
++        if (profile == null) return "profil kosong";
++        if (!isValidSeed(profile.seed)) {
++            return "seed profil kosong/tidak valid (harus 32 hex). "
++                    + "Acak ulang seed di Life Changer.";
++        }
++        if (!"host".equals(profile.presetId)) {
++            Preset preset = null;
++            for (Preset p : allPresets(context)) {
++                if (p.id.equals(profile.presetId)) preset = p;
++            }
++            if (preset == null) {
++                return "preset profil tidak dikenal: " + profile.presetId;
++            }
++            if (!presetMatchesHost(context, preset)) {
++                return "preset " + preset.label + " tidak cocok dengan "
++                        + "GPU/SoC/RAM/layar HP ini. Pilih preset yang "
++                        + "cocok di Life Changer.";
++            }
++        }
++        return null;
++    }
++
+     public static Preset presetById(Context context, String id) {
+         if (id != null) {
+             for (Preset p : allPresets(context)) {
+@@ -643,7 +908,8 @@ public final class LcProfiles {
+             score += 40;
+         } else {
+             notes.add("Preset " + preset.label
+-                    + " tidak cocok dengan layar/core HP ini.");
++                    + " tidak cocok dengan GPU/SoC/RAM/layar HP ini "
++                    + "dan terkunci.");
+         }
+         if ("direct".equals(p.proxyType)) {
+             score += 20;
+@@ -663,7 +929,7 @@ public final class LcProfiles {
+             notes.add("Geolocation aktif tapi koordinat kosong dan "
+                     + "timezone tidak ada di preset kota.");
+         }
+-        if (p.seed != null && p.seed.length() == 32) {
++        if (isValidSeed(p.seed)) {
+             score += 15;
+         } else {
+             notes.add("Seed belum lengkap, acak ulang seed.");
+@@ -794,6 +1060,15 @@ public final class LcProfiles {
+                     "profil aktif gagal dimuat: " + t.getMessage());
+             return;
+         }
++        // Seed/preset lock, fail-closed like the proxy: an invalid
++        // seed or a preset that does not match this phone's
++        // GPU/SoC/RAM/geometry must not launch as a half-applied
++        // persona over the stock fingerprint.
++        String launchBlock = launchError(context, profile);
++        if (launchBlock != null) {
++            failClosedProxy(context, launchBlock);
++            return;
++        }
+         try {
+             writePersona(context, profile);
+         } catch (Throwable t) {
+@@ -861,11 +1136,17 @@ public final class LcProfiles {
+ 
+     /**
+      * Null when the profile may launch, else a user-facing reason.
+-     * Direct always returns null; anything else must be complete
+-     * and valid. No silent downgrade to Direct.
++     * The seed gate applies to Direct too (an invalid seed disables
++     * the native persona and the WebRTC guard); after that, Direct
++     * returns null and anything else must be complete and valid.
++     * No silent downgrade to Direct.
+      */
+     public static String proxyConfigError(Profile profile) {
+         if (profile == null) return "profil kosong";
++        if (!isValidSeed(profile.seed)) {
++            return "seed profil kosong/tidak valid (harus 32 hex). "
++                    + "Acak ulang seed di Life Changer.";
++        }
+         if (!profile.wantsProxy()) return null;
+         if (profile.proxyPassDecryptFailed) {
+             return "password proxy tidak bisa didekripsi di perangkat "
+@@ -896,9 +1177,8 @@ public final class LcProfiles {
+         new Handler(Looper.getMainLooper()).post(() -> {
+             try {
+                 Toast.makeText(appContext,
+-                        "Proxy gagal: " + error + ". Browser diblokir "
+-                                + "agar IP asli tidak bocor. Perbaiki di "
+-                                + "Life Changer > Proxy.",
++                        "Browser diblokir: " + error + ". Perbaiki di "
++                                + "Life Changer agar IP asli tidak bocor.",
+                         Toast.LENGTH_LONG).show();
+             } catch (Throwable ignored) {
+             }
+@@ -1428,7 +1708,13 @@ public final class LcProfiles {
+                 + ";" + preset.deviceMemoryGb
+                 + ";" + preset.width
+                 + ";" + preset.height
+-                + ";" + Math.round(preset.densityDpi / 160.0 * 100.0)
++                // DPR from the host density, never preset.densityDpi:
++                // that field is panel ppi (446 on a POCO X6), which
++                // gave devicePixelRatio 2.79 and a screen.width
++                // inconsistent with innerWidth/matchMedia. Host
++                // density keeps CSS geometry coherent with layout.
++                + ";" + Math.round(context.getResources()
++                        .getDisplayMetrics().density * 100.0)
+                 + ";" + clean(preset.gpu)
+                 + ";" + clean(profile.language)
+                 + ";" + clean(profile.timezone)
+@@ -1470,8 +1756,11 @@ public final class LcProfiles {
+             JSONObject screen = new JSONObject();
+             screen.put("width", preset.width);
+             screen.put("height", preset.height);
++            // Host density, same source as the persona switch;
++            // preset.densityDpi is panel ppi, not a density bucket.
+             screen.put("devicePixelRatio",
+-                    Math.round(preset.densityDpi / 160.0 * 100.0) / 100.0);
++                    Math.round(context.getResources()
++                            .getDisplayMetrics().density * 100.0) / 100.0);
+             device.put("screen", screen);
+             if (!preset.gpu.isEmpty()) {
+                 JSONObject gpu = new JSONObject();
+@@ -1781,6 +2070,12 @@ public final class LcProfiles {
+                 if (isValidId(p.id)) list.add(p);
+             }
+             if (list.isEmpty()) return false;
++            // Same lock as launch: a backup carrying an empty seed
++            // or a preset for different hardware is rejected whole,
++            // never imported into a stock-fingerprint profile.
++            for (Profile p : list) {
++                if (launchError(context, p) != null) return false;
++            }
+             JSONArray scenarios = root.has("scenarios")
+                     ? root.getJSONArray("scenarios") : null;
+             String oldProfiles = readFile(
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+index 31b1f2b..53b0984 100644
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -19,6 +19,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/lc_persona.h"
+ #include "base/metrics/field_trial.h"
+ #include "base/metrics/field_trial_params.h"
+@@ -206,8 +207,12 @@ std::vector<std::string> TranslateStringArray(const base::ListValue& list) {
+ }
+ 
+ std::string ComputeAcceptLanguageFromPref(const std::string& language_pref) {
+-  std::string accept_languages_str =
+-      net::HttpUtil::ExpandLanguageList(language_pref);
++  // Life Changer: the Accept-Language header follows the profile
++  // language, not the host locale pref (same list as
++  // navigator.languages; expansion/q-values stay stock).
++  const std::string lc_accept_languages = base::lc::AcceptLanguages();
++  std::string accept_languages_str = net::HttpUtil::ExpandLanguageList(
++      lc_accept_languages.empty() ? language_pref : lc_accept_languages);
+   return net::HttpUtil::GenerateAcceptLanguageHeader(accept_languages_str);
+ }
+ 
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index ec2e561..3abe79c 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -217,6 +217,14 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+       pref_service->GetList(prefs::kWebRtcLocalIpsAllowedUrls));
+   prefs->accept_languages = GetLanguageListForProfile(
+       profile, pref_service->GetString(language::prefs::kAcceptLanguages));
++  // Life Changer: renderer accept languages follow the profile, not
++  // the host locale pref. Still through GetLanguageListForProfile
++  // so incognito keeps its first-language-only reduction.
++  const std::string lc_accept_languages = base::lc::AcceptLanguages();
++  if (!lc_accept_languages.empty()) {
++    prefs->accept_languages =
++        GetLanguageListForProfile(profile, lc_accept_languages);
++  }
+ #if !BUILDFLAG(IS_MAC)
+   prefs->plugin_fullscreen_allowed =
+       pref_service->GetBoolean(prefs::kFullscreenAllowed);
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index c33d6ac..fdd85a9 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -669,6 +669,12 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+   metadata.bitness = GetCpuBitness();
+   metadata.wow64 = IsWoW64();
+   metadata.platform_version = GetPlatformVersion();
++  // Life Changer: Client Hints platformVersion follows the preset
++  // Android version, not the host OS (model already does above).
++  const std::string lc_platform_version = base::lc::PlatformVersion();
++  if (!lc_platform_version.empty()) {
++    metadata.platform_version = lc_platform_version;
++  }
+   return metadata;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_language.cc b/third_party/blink/renderer/core/frame/navigator_language.cc
+index bfa8bbd..b8f4fd0 100644
+--- a/third_party/blink/renderer/core/frame/navigator_language.cc
++++ b/third_party/blink/renderer/core/frame/navigator_language.cc
+@@ -77,17 +77,15 @@ void NavigatorLanguage::EnsureUpdatedLanguage() {
+   }
+ 
+   if (languages_dirty_) {
+-    // Life Changer: navigator.language(s) follow the profile.
+-    const base::lc::Persona& persona = base::lc::GetPersona();
+-    if (persona.valid && !persona.language.empty()) {
+-      String language = String::FromUtf8(persona.language);
++    // Life Changer: navigator.language(s) follow the profile, from
++    // the same list as the Accept-Language header (primary subtag
++    // is split on '-', so fil-PH yields fil, never fi).
++    const std::string accept_languages = base::lc::AcceptLanguages();
++    if (!accept_languages.empty()) {
+       languages_.clear();
+-      languages_.push_back(language);
+-      if (language.length() > 2) {
+-        languages_.push_back(language.substr(0, 2));
+-      }
+-      if (language != "en-US") {
+-        languages_.push_back("en-US");
++      for (const String& language :
++           String::FromUtf8(accept_languages).SplitSkippingEmpty(',')) {
++        languages_.push_back(language);
+       }
+     } else {
+       languages_ = ParseAndSanitize(GetAcceptLanguages());
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+index ac3127e..6d47ba7 100644
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -29,6 +29,7 @@
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/text/unicode_string.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
++#include "third_party/icu/source/common/unicode/locid.h"
+ #include "third_party/icu/source/i18n/unicode/timezone.h"
+ #include "v8/include/v8.h"
+ 
+@@ -263,6 +264,24 @@ void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
+   // notification path applies the persona zone to main thread and
+   // workers.
+   const base::lc::Persona& persona = base::lc::GetPersona();
++  // Life Changer: Intl default locale follows the profile language.
++  // V8 Intl resolves its default from ICU's default locale; set it
++  // here, before the ICU+V8 timezone notification below clears V8's
++  // cached date/time configuration, so Intl and Date move together
++  // in the main thread and workers (ICU default is process-wide).
++  if (persona.valid && !persona.language.empty()) {
++    std::string icu_locale = persona.language;
++    for (char& c : icu_locale) {
++      if (c == '-') {
++        c = '_';
++      }
++    }
++    icu::Locale locale(icu_locale.c_str());
++    if (!locale.isBogus()) {
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale::setDefault(locale, status);
++    }
++  }
+   if (persona.valid && !persona.timezone.empty() &&
+       !HasTimeZoneOverride()) {
+     if (SetIcuTimeZoneAndNotifyV8(
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 7f15776..2164d2f 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -584,11 +584,13 @@ void OfflineAudioContext::OnChunkRendered() {
+       base::lc::GetPersona().audio_noise) {
+     for (unsigned channel = 0;
+          channel < rendered_buffer->numberOfChannels(); ++channel) {
++      // getChannelData returns NotShared<DOMFloat32Array>: the API
++      // is operator bool / operator->, there is no Get().
+       auto data = rendered_buffer->getChannelData(channel);
+-      if (!data.Get()) {
++      if (!data) {
+         continue;
+       }
+-      base::span<float> samples = data.Get()->AsSpan();
++      base::span<float> samples = data->AsSpan();
+       for (size_t i = 0; i < samples.size(); ++i) {
+         if (samples[i] != 0) {
+           double factor =

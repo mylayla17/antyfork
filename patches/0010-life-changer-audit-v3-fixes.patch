@@ -1,0 +1,736 @@
+# Life Changer audit v3 fixes (0010)
+# Applied cleanly on top of Chromium 159.0.8154.112 + 0001-0009:
+# - base/lc_persona.cc: add <cstdint>; map Immortalis GPU vendor to ARM
+# - navigator_device_memory.cc: bucket deviceMemory to W3C powers of two {1,2,4,8}
+# - direct #include hygiene across 6 C++ files
+# - profile_impl.cc: fix hostOnly cookie domain, record truncated>5000 count, clear corrupt pending
+# - LcProfiles.java: backup corrupt/>4MiB profiles.json; fix cookieExport empty-dump resurrection
+# - LcProxyForwarder.java: block SOCKS5 method-0 downgrade; force Connection: close on plain HTTP;
+#   log unreadable /proc/self/net/tcp once; add fetchUrlThroughProxy() with TLS verification
+# - LcProfileManagerActivity.java: fix Test IP Proxy-Authorization leak via fetchUrlThroughProxy;
+#   remove unused Base64/InetSocketAddress/Proxy imports; guard confirmDelete by processProfileId;
+#   warn >5000 cookie import; enforce preset/seed lock on save (Buat/Simpan/Simpan Saja/Persona)
+diff --git a/base/lc_persona.cc b/base/lc_persona.cc
+index 6be7ef5..9569c45 100644
+--- a/base/lc_persona.cc
++++ b/base/lc_persona.cc
+@@ -5,6 +5,7 @@
+ #include "base/lc_persona.h"
+ 
+ #include <cmath>
++#include <cstdint>
+ #include <cstdlib>
+ #include <map>
+ #include <vector>
+@@ -194,7 +195,7 @@ std::string WebglVendor() {
+   if (Contains(gpu, "Adreno")) {
+     return "Qualcomm";
+   }
+-  if (Contains(gpu, "Mali")) {
++  if (Contains(gpu, "Mali") || Contains(gpu, "Immortalis")) {
+     return "ARM";
+   }
+   if (Contains(gpu, "PowerVR") || Contains(gpu, "IMG")) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index 9e296e9..e1c5b4b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -17,7 +17,6 @@ import android.os.Process;
+ import android.text.Editable;
+ import android.text.InputType;
+ import android.text.TextWatcher;
+-import android.util.Base64;
+ import android.view.Gravity;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -40,8 +39,6 @@ import java.io.InputStream;
+ import java.io.InputStreamReader;
+ import java.io.OutputStream;
+ import java.net.HttpURLConnection;
+-import java.net.InetSocketAddress;
+-import java.net.Proxy;
+ import java.net.URL;
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+@@ -853,6 +850,12 @@ public class LcProfileManagerActivity extends Activity {
+                     v -> {
+                         if (!applyGeoForm(geoForm, p)) return;
+                         apply.run();
++                        String launchError =
++                                LcProfiles.launchError(this, p);
++                        if (launchError != null) {
++                            toast("Profil terkunci: " + launchError);
++                            return;
++                        }
+                         String proxyError =
+                                 LcProfiles.proxyConfigError(p);
+                         if (proxyError != null) {
+@@ -876,6 +879,11 @@ public class LcProfileManagerActivity extends Activity {
+                 Button saveOnly = ghostButton("Simpan Saja", v -> {
+                     if (!applyGeoForm(geoForm, p)) return;
+                     apply.run();
++                    String launchError = LcProfiles.launchError(this, p);
++                    if (launchError != null) {
++                        toast("Profil terkunci: " + launchError);
++                        return;
++                    }
+                     String proxyError = LcProfiles.proxyConfigError(p);
+                     if (proxyError != null) {
+                         toast("Proxy tidak valid: " + proxyError);
+@@ -1116,6 +1124,11 @@ public class LcProfileManagerActivity extends Activity {
+                 if (s.matches("[0-9a-fA-F]{32}")) {
+                     p.seed = s.toLowerCase(Locale.ROOT);
+                 }
++                String launchError = LcProfiles.launchError(this, p);
++                if (launchError != null) {
++                    toast("Profil terkunci: " + launchError);
++                    return;
++                }
+                 if (!saveProfile(p)) return;
+                 toast("Persona disimpan.");
+                 personaScreen(p);
+@@ -1822,7 +1835,7 @@ public class LcProfileManagerActivity extends Activity {
+     }
+ 
+     private void confirmDelete(LcProfiles.Profile p, boolean active) {
+-        if (active) {
++        if (active || p.id.equals(LcProfiles.processProfileId(this))) {
+             toast("Profil aktif tidak bisa dihapus. Launch profil lain dulu.");
+             return;
+         }
+@@ -1872,47 +1885,35 @@ public class LcProfileManagerActivity extends Activity {
+             HttpURLConnection conn = null;
+             try {
+                 URL url = new URL("https://ipapi.co/json/");
++                long start = System.currentTimeMillis();
++                String responseText;
+                 if (p.hasProxy()) {
+-                    Proxy.Type type = "socks5".equals(p.proxyType)
+-                            ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
+-                    Proxy proxy = new Proxy(type,
+-                            new InetSocketAddress(p.proxyHost, p.proxyPort));
+-                    conn = (HttpURLConnection) url.openConnection(proxy);
+-                    if (!"socks5".equals(p.proxyType)
+-                            && !p.proxyUser.isEmpty()) {
+-                        // HTTP/HTTPS proxy auth for the test request.
+-                        // SOCKS5 auth is handled by the browser-path
+-                        // forwarder; java.net.Proxy cannot carry it, so
+-                        // a SOCKS5 test may fail while browsing works.
+-                        conn.setRequestProperty("Proxy-Authorization",
+-                                "Basic " + Base64.encodeToString(
+-                                        (p.proxyUser + ":" + p.proxyPass)
+-                                                .getBytes(StandardCharsets
+-                                                        .UTF_8),
+-                                        Base64.NO_WRAP));
+-                    }
++                    // Use proxy-layer HTTP CONNECT / SOCKS5 handshake so
++                    // Proxy-Authorization never leaks to ipapi.co inside TLS.
++                    responseText = LcProxyForwarder.fetchUrlThroughProxy(
++                            p, url.toString(), 10000);
+                 } else {
+                     conn = (HttpURLConnection) url.openConnection();
+-                }
+-                conn.setConnectTimeout(10000);
+-                conn.setReadTimeout(10000);
+-                long start = System.currentTimeMillis();
+-                StringBuilder body = new StringBuilder();
+-                try (BufferedReader reader = new BufferedReader(
+-                        new InputStreamReader(conn.getInputStream(),
+-                                StandardCharsets.UTF_8))) {
+-                    char[] chunk = new char[4096];
+-                    int n;
+-                    while ((n = reader.read(chunk)) > 0) {
+-                        body.append(chunk, 0, n);
+-                        if (body.length() > 65536) {
+-                            throw new Exception(
+-                                    "respons Tes IP terlalu besar");
++                    conn.setConnectTimeout(10000);
++                    conn.setReadTimeout(10000);
++                    StringBuilder body = new StringBuilder();
++                    try (BufferedReader reader = new BufferedReader(
++                            new InputStreamReader(conn.getInputStream(),
++                                    StandardCharsets.UTF_8))) {
++                        char[] chunk = new char[4096];
++                        int n;
++                        while ((n = reader.read(chunk)) > 0) {
++                            body.append(chunk, 0, n);
++                            if (body.length() > 65536) {
++                                throw new Exception(
++                                        "respons Tes IP terlalu besar");
++                            }
+                         }
+                     }
++                    responseText = body.toString();
+                 }
+                 long ms = System.currentTimeMillis() - start;
+-                JSONObject json = new JSONObject(body.toString());
++                JSONObject json = new JSONObject(responseText);
+                 result = "IP: " + json.optString("ip", "?")
+                         + "\nKota: " + json.optString("city", "?") + ", "
+                         + json.optString("country_name", "?")
+@@ -2140,6 +2141,11 @@ public class LcProfileManagerActivity extends Activity {
+                         }
+                         message = cookies.length() + " cookie diimport ke "
+                                 + "profil " + mCookieProfile.name
++                                + (cookies.length() > 5000
++                                        ? " (PERINGATAN: >5000 cookie; "
++                                                + "native membatasi 5000 "
++                                                + "entri pertama)."
++                                        : "")
+                                 + ". Launch profil untuk injeksi ke "
+                                 + "cookie store.";
+                         break;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+index 3c91494..ebe3ffa 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfiles.java
+@@ -374,19 +374,39 @@ public final class LcProfiles {
+ 
+     public static synchronized List<Profile> load(Context context) {
+         List<Profile> list = new ArrayList<>();
+-        String text = readFile(new File(dir(context), "profiles.json"));
+-        if (!text.isEmpty()) {
+-            try {
+-                JSONArray arr = new JSONArray(text);
+-                for (int i = 0; i < arr.length(); i++) {
+-                    Profile p = Profile.fromJson(arr.getJSONObject(i));
+-                    if (isValidId(p.id)) list.add(p);
++        File regFile = new File(dir(context), "profiles.json");
++        boolean tooLarge = regFile.exists() && regFile.length() > (4L << 20);
++        boolean parseFailed = false;
++        if (tooLarge) {
++            logCrash(context, "profiles.json too large",
++                    new IllegalStateException(
++                            "size=" + regFile.length()));
++        } else {
++            String text = readFile(regFile);
++            if (!text.isEmpty()) {
++                try {
++                    JSONArray arr = new JSONArray(text);
++                    for (int i = 0; i < arr.length(); i++) {
++                        Profile p = Profile.fromJson(arr.getJSONObject(i));
++                        if (isValidId(p.id)) list.add(p);
++                    }
++                } catch (Exception e) {
++                    parseFailed = true;
++                    logCrash(context, "profiles.json parse", e);
+                 }
+-            } catch (Exception e) {
+-                logCrash(context, "profiles.json parse", e);
+             }
+         }
+         if (list.isEmpty()) {
++            if (regFile.exists() && regFile.length() > 0
++                    && (tooLarge || parseFailed)) {
++                // Never overwrite a corrupt or oversized registry
++                // without preserving the original bytes for recovery.
++                File backup = new File(dir(context),
++                        "profiles.json.corrupt."
++                                + System.currentTimeMillis());
++                //noinspection ResultOfMethodCallIgnored
++                regFile.renameTo(backup);
++            }
+             Profile p = newProfile(context, "Profil 1");
+             list.add(p);
+             save(context, list);
+@@ -1643,7 +1663,10 @@ public final class LcProfiles {
+         if (!importPending) {
+             JSONArray dump = parseArray(readFile(
+                     new File(dataDir, "lc_cookies_export.json")));
+-            if (dump != null && dump.length() > 0) return dump;
++            // An empty array [] is a valid live store dump (e.g. after
++            // logout); never fall back to cookies.json and resurrect
++            // deleted cookies.
++            if (dump != null) return dump;
+         }
+         JSONArray storedCookies = parseArray(text);
+         if (storedCookies != null) return storedCookies;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+index 0eb9c0c..c905b6f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
+@@ -17,6 +17,7 @@ import java.net.InetAddress;
+ import java.net.InetSocketAddress;
+ import java.net.ServerSocket;
+ import java.net.Socket;
++import java.net.URL;
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.Collections;
+@@ -25,6 +26,7 @@ import java.util.Locale;
+ import java.util.Set;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.Semaphore;
++import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ import javax.net.ssl.SSLParameters;
+ import javax.net.ssl.SSLSocket;
+@@ -86,6 +88,7 @@ final class LcProxyForwarder {
+     private static LcProxyForwarder sCurrent;
+     private static ServerSocket sServer;
+     private static Thread sAcceptThread;
++    private static final AtomicBoolean sProcDeniedLogged = new AtomicBoolean(false);
+ 
+     private final Semaphore mSlots = new Semaphore(MAX_CONNECTIONS);
+     private final Set<Socket> mSockets =
+@@ -298,8 +301,15 @@ final class LcProxyForwarder {
+                     return false;
+                 }
+             }
+-        } catch (Exception ignored) {
+-            // Unreadable table = cannot verify = reject.
++        } catch (Exception e) {
++            // Unreadable table = cannot verify = reject (fail-closed).
++            // Log once loudly so SELinux EACCES on Android 10+ is
++            // immediately diagnosable instead of silent RSTs.
++            if (sProcDeniedLogged.compareAndSet(false, true)) {
++                android.util.Log.w("LifeChanger",
++                        "Cannot read " + path + " for proxy peer check: "
++                                + e.getMessage());
++            }
+         }
+         return false;
+     }
+@@ -502,9 +512,12 @@ final class LcProxyForwarder {
+                     writeAscii(clientOut,
+                             "HTTP/1.1 200 Connection Established\r\n\r\n");
+                 } else {
++                    // Force close after one plain-HTTP request so a
++                    // pipelined/keep-alive second request cannot skip
++                    // Proxy-Authorization injection inside the tunnel.
+                     writeAscii(upOut, method + " " + target + " " + version
+                             + "\r\n");
+-                    writeForwardedHeaders(upOut, lines, auth, false);
++                    writeForwardedHeaders(upOut, lines, auth, true);
+                     writeAscii(upOut, "\r\n");
+                 }
+             }
+@@ -638,7 +651,7 @@ final class LcProxyForwarder {
+             if (readByte(in) != 1 || readByte(in) != 0) {
+                 throw new SocksAuthException("socks5 auth rejected");
+             }
+-        } else if (method != 0) {
++        } else if (method != 0 || hasUser) {
+             throw new IOException("socks5 method unsupported");
+         }
+         // CONNECT with domain address type: DNS stays on the proxy side,
+@@ -762,7 +775,7 @@ final class LcProxyForwarder {
+                     || name.equals("proxy-connection")) {
+                 continue;
+             }
+-            if (originForm && name.equals("connection")) continue;
++            if (originForm && (name.equals("connection") || name.equals("keep-alive"))) continue;
+             kept.add(line);
+         }
+         for (String line : kept) writeAscii(out, line + "\r\n");
+@@ -769,8 +782,15 @@ final class LcProxyForwarder {
+         if (auth != null) {
+             writeAscii(out, "Proxy-Authorization: " + auth + "\r\n");
+-            writeAscii(out, "Proxy-Connection: keep-alive\r\n");
++            if (!originForm) {
++                writeAscii(out, "Proxy-Connection: keep-alive\r\n");
++            }
+         }
+-        if (originForm) writeAscii(out, "Connection: close\r\n");
++        if (originForm) {
++            writeAscii(out, "Connection: close\r\n");
++            if (auth != null) {
++                writeAscii(out, "Proxy-Connection: close\r\n");
++            }
++        }
+     }
+ 
+     private static String headerValue(String[] lines, String wanted) {
+@@ -901,6 +919,180 @@ final class LcProxyForwarder {
+         out.flush();
+     }
+ 
++    /**
++     * Performs a single GET request through the profile's HTTP/HTTPS/SOCKS5
++     * proxy with proper proxy-layer auth (never sending Proxy-Authorization
++     * to the origin server) and TLS hostname verification.
++     */
++    static String fetchUrlThroughProxy(LcProfiles.Profile profile,
++            String urlString, int timeoutMs) throws IOException {
++        URL url = new URL(urlString);
++        String scheme = url.getProtocol().toLowerCase(Locale.US);
++        boolean isHttps = "https".equals(scheme);
++        if (!isHttps && !"http".equals(scheme)) {
++            throw new IOException("unsupported scheme: " + scheme);
++        }
++        String targetHost = url.getHost();
++        int targetPort = url.getPort() > 0 ? url.getPort() : (isHttps ? 443 : 80);
++        String path = url.getFile().isEmpty() ? "/" : url.getFile();
++        String proxyHost = stripBrackets(profile.proxyHost.trim());
++        int proxyPort = profile.proxyPort;
++        String user = profile.proxyUser == null ? "" : profile.proxyUser;
++        String pass = profile.proxyPass == null ? "" : profile.proxyPass;
++        boolean hasUser = !user.isEmpty();
++        String auth = hasUser
++                ? "Basic " + Base64.encodeToString(
++                        (user + ":" + pass).getBytes(StandardCharsets.UTF_8),
++                        Base64.NO_WRAP)
++                : null;
++
++        Socket raw = null;
++        Socket io = null;
++        try {
++            if ("socks5".equals(profile.proxyType)) {
++                LcProxyForwarder tmp = new LcProxyForwarder(profile);
++                raw = tmp.openSocks5(targetHost, targetPort, user, pass);
++                raw.setSoTimeout(timeoutMs);
++                if (isHttps) {
++                    io = wrapTls(raw, targetHost, timeoutMs);
++                } else {
++                    io = raw;
++                }
++                sendGet(io.getOutputStream(), targetHost, path);
++            } else {
++                raw = new Socket();
++                raw.setTcpNoDelay(true);
++                raw.connect(new InetSocketAddress(proxyHost, proxyPort),
++                        timeoutMs);
++                raw.setSoTimeout(timeoutMs);
++                if ("https".equals(profile.proxyType)) {
++                    raw = wrapTls(raw, proxyHost, timeoutMs);
++                }
++                if (isHttps) {
++                    String authority = (targetHost.contains(":")
++                            && !targetHost.startsWith("[")
++                            ? "[" + targetHost + "]" : targetHost)
++                            + ":" + targetPort;
++                    StringBuilder req = new StringBuilder();
++                    req.append("CONNECT ").append(authority)
++                            .append(" HTTP/1.1\r\n");
++                    req.append("Host: ").append(authority).append("\r\n");
++                    if (auth != null) {
++                        req.append("Proxy-Authorization: ").append(auth)
++                                .append("\r\n");
++                    }
++                    req.append("Proxy-Connection: close\r\n\r\n");
++                    writeAscii(raw.getOutputStream(), req.toString());
++                    String resp = readHeaderBlock(raw.getInputStream());
++                    int code = statusCode(resp == null ? "" : resp);
++                    if (code < 200 || code >= 300) {
++                        throw new IOException("proxy CONNECT HTTP " + code);
++                    }
++                    io = wrapTls(raw, targetHost, timeoutMs);
++                    sendGet(io.getOutputStream(), targetHost, path);
++                } else {
++                    io = raw;
++                    StringBuilder req = new StringBuilder();
++                    req.append("GET ").append(urlString)
++                            .append(" HTTP/1.1\r\n");
++                    req.append("Host: ").append(targetHost).append("\r\n");
++                    if (auth != null) {
++                        req.append("Proxy-Authorization: ").append(auth)
++                                .append("\r\n");
++                    }
++                    req.append("Connection: close\r\n")
++                            .append("Proxy-Connection: close\r\n\r\n");
++                    writeAscii(io.getOutputStream(), req.toString());
++                }
++            }
++            InputStream in = io.getInputStream();
++            String respHeaders = readHeaderBlock(in);
++            if (respHeaders == null) {
++                throw new IOException("empty response");
++            }
++            String[] lines = respHeaders.split("\r\n|\n");
++            int code = statusCode(respHeaders);
++            if (code < 200 || code >= 300) {
++                throw new IOException("HTTP " + code);
++            }
++            ByteArrayOutputStream out = new ByteArrayOutputStream();
++            byte[] buf = new byte[4096];
++            int n;
++            while ((n = in.read(buf)) > 0) {
++                out.write(buf, 0, n);
++                if (out.size() > 65536) {
++                    throw new IOException("respons Tes IP terlalu besar");
++                }
++            }
++            String te = headerValue(lines, "Transfer-Encoding");
++            byte[] bodyBytes = out.toByteArray();
++            if (te != null && te.toLowerCase(Locale.US).contains("chunked")) {
++                bodyBytes = decodeChunked(bodyBytes);
++            }
++            return new String(bodyBytes, StandardCharsets.UTF_8);
++        } finally {
++            if (io != null && io != raw) closeQuietly(io);
++            closeQuietly(raw);
++        }
++    }
++
++    private static Socket wrapTls(Socket underlying, String host,
++            int timeoutMs) throws IOException {
++        SSLSocketFactory factory =
++                (SSLSocketFactory) SSLSocketFactory.getDefault();
++        SSLSocket tls = (SSLSocket) factory.createSocket(
++                underlying, host, underlying.getPort(), true);
++        SSLParameters params = tls.getSSLParameters();
++        params.setEndpointIdentificationAlgorithm("HTTPS");
++        tls.setSSLParameters(params);
++        tls.setSoTimeout(timeoutMs);
++        tls.startHandshake();
++        return tls;
++    }
++
++    private static void sendGet(OutputStream out, String host, String path)
++            throws IOException {
++        writeAscii(out, "GET " + path + " HTTP/1.1\r\n"
++                + "Host: " + host + "\r\n"
++                + "User-Agent: curl/8.0\r\n"
++                + "Connection: close\r\n\r\n");
++    }
++
++    private static byte[] decodeChunked(byte[] raw) throws IOException {
++        ByteArrayOutputStream out = new ByteArrayOutputStream();
++        int pos = 0;
++        while (pos < raw.length) {
++            int lineEnd = -1;
++            for (int i = pos; i < raw.length; i++) {
++                if (raw[i] == '\n') {
++                    lineEnd = i;
++                    break;
++                }
++            }
++            if (lineEnd < 0) break;
++            String sizeLine = new String(raw, pos, lineEnd - pos,
++                    StandardCharsets.ISO_8859_1).trim();
++            int semi = sizeLine.indexOf(';');
++            if (semi >= 0) sizeLine = sizeLine.substring(0, semi).trim();
++            int size;
++            try {
++                size = Integer.parseInt(sizeLine, 16);
++            } catch (NumberFormatException e) {
++                throw new IOException("invalid chunk size");
++            }
++            pos = lineEnd + 1;
++            if (size == 0) break;
++            if (size < 0 || pos + size > raw.length) {
++                throw new IOException("truncated chunk");
++            }
++            out.write(raw, pos, size);
++            pos += size;
++            if (pos < raw.length && raw[pos] == '\r') pos++;
++            if (pos < raw.length && raw[pos] == '\n') pos++;
++        }
++        return out.toByteArray();
++    }
++
+     private static void closeQuietly(Socket socket) {
+         if (socket == null) return;
+         try {
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 02bd88c..b5aacea 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -7,6 +7,7 @@
+ #include <stddef.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <utility>
+ #include <vector>
+@@ -475,13 +476,17 @@ void LcWriteCookieStateBlocking(const base::FilePath& data_dir,
+                                 const char* phase,
+                                 int set_count,
+                                 int failed_count,
+-                                int attempts) {
++                                int attempts,
++                                int truncated_count = 0) {
+   base::DictValue state;
+   state.Set("gen", gen);
+   state.Set("phase", phase);
+   state.Set("set", set_count);
+   state.Set("failed", failed_count);
+   state.Set("attempts", attempts);
++  if (truncated_count > 0) {
++    state.Set("truncated", truncated_count);
++  }
+   std::string json;
+   if (base::JSONWriter::Write(base::Value(std::move(state)), &json)) {
+     LcWriteFileBlocking(data_dir.AppendASCII("lc_cookies_state.json"),
+@@ -554,6 +559,7 @@ struct LcCookieInjectState : public base::RefCounted<LcCookieInjectState> {
+   int entries = 0;
+   int valid = 0;
+   int success = 0;
++  int truncated = 0;
+   size_t remaining = 0;
+ 
+  private:
+@@ -569,7 +575,8 @@ void LcFinishCookieInjectBlocking(
+     scoped_refptr<LcCookieInjectState> state) {
+   if (state->valid > 0 && state->success == state->valid) {
+     LcWriteCookieStateBlocking(state->data_dir, state->gen, "done",
+-                               state->success, 0, state->attempts);
++                               state->success, 0, state->attempts,
++                               state->truncated);
+     if (!state->sha.empty()) {
+       LcWriteFileBlocking(
+           state->data_dir.AppendASCII("lc_cookies_done.txt"),
+@@ -649,11 +656,16 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+           static_cast<int>(LcJsonNumber(root, "attempts"));
+       const base::ListValue* cookies = root.FindList("cookies");
+       std::vector<std::pair<net::CanonicalCookie, GURL>> to_inject;
++      int truncated = 0;
+       if (cookies) {
+         base::Time now = base::Time::Now();
+         size_t count = 0;
+         for (const base::Value& item : *cookies) {
+-          if (!item.is_dict() || ++count > 5000) {
++          if (!item.is_dict()) {
++            continue;
++          }
++          if (++count > 5000) {
++            ++truncated;
+             continue;
+           }
+           const base::DictValue& entry = item.GetDict();
+@@ -677,9 +689,15 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+           if (!host.empty() && host.front() == '.') {
+             host.erase(host.begin());
+           }
+-          if (LcJsonBool(entry, "hostOnly")) {
+-            domain = host;
+-          }
++          // In CanonicalCookie::CreateSanitizedCookie, a non-empty
++          // domain always creates a domain cookie (.example.com).
++          // Pass an empty string for host-only cookies so subdomains
++          // never receive them and __Host- cookies stay valid.
++          std::optional<bool> explicit_host_only = entry.FindBool("hostOnly");
++          const bool host_only = explicit_host_only.has_value()
++                                     ? *explicit_host_only
++                                     : (domain.front() != '.');
++          const std::string cookie_domain = host_only ? std::string() : domain;
+           double expiry = LcJsonNumber(entry, "expirationDate");
+           if (expiry == 0) {
+             expiry = LcJsonNumber(entry, "expires");
+@@ -704,7 +722,7 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+           }
+           std::unique_ptr<net::CanonicalCookie> cookie =
+               net::CanonicalCookie::CreateSanitizedCookie(
+-                  url, name, value, domain, path, now, expiration, now,
++                  url, name, value, cookie_domain, path, now, expiration, now,
+                   secure, http_only,
+                   LcParseSameSite(LcJsonString(entry, "sameSite"), secure),
+                   net::COOKIE_PRIORITY_DEFAULT, std::nullopt, nullptr);
+@@ -723,6 +741,7 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+           data_dir, sha, pending, gen, attempts,
+           cookies ? static_cast<int>(cookies->size()) : 0);
+       state->valid = static_cast<int>(to_inject.size());
++      state->truncated = truncated;
+       state->remaining = to_inject.size();
+       if (to_inject.empty()) {
+         // Nothing dispatchable: empty generation is done, entries
+@@ -736,6 +755,19 @@ void LcInjectCookiesAndDump(content::StoragePartition* partition,
+               base::BindOnce(&LcOnCookieSet, state));
+         }
+       }
++    } else {
++      // Unparseable pending file: mark failed-invalid and remove so
++      // it never blocks or silently retries forever.
++      base::ThreadPool::PostTask(
++          FROM_HERE,
++          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++           base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++          base::BindOnce(
++              [](base::FilePath dir, base::FilePath pending_path) {
++                LcWriteCookieStateBlocking(dir, "", "failed-invalid", 0, 0, 0);
++                base::DeleteFile(pending_path);
++              },
++              data_dir, pending));
+     }
+   }
+   // Refresh the export dump from the real store. Mojo ordering on this
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 6331aad..b039766 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -17,8 +17,19 @@ float NavigatorDeviceMemory::deviceMemory() const {
+   // stock Chrome caps the reported value.
+   const base::lc::Persona& persona = base::lc::GetPersona();
+   if (persona.valid && persona.device_memory_gb > 0) {
+-    return static_cast<float>(
+-        persona.device_memory_gb > 8 ? 8 : persona.device_memory_gb);
++    // W3C Device Memory / stock ApproximatedDeviceMemory only report
++    // powers of two in {0.25, 0.5, 1, 2, 4, 8}; never emit 6.
++    int gb = persona.device_memory_gb;
++    if (gb >= 8) {
++      return 8.0f;
++    }
++    if (gb >= 4) {
++      return 4.0f;
++    }
++    if (gb >= 2) {
++      return 2.0f;
++    }
++    return 1.0f;
+   }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/third_party/blink/renderer/modules/battery/battery_manager.cc
+index 08325d4..33a0ed3 100644
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ 
++#include <cstdint>
++
+ #include "base/lc_persona.h"
+ #include "base/time/time.h"
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+index c6178ab..0b9b792 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <string>
++#include <utility>
+ 
+ #include "base/functional/callback_helpers.h"
+ #include "base/lc_persona.h"
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 2164d2f..d223e8c 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -25,6 +25,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
+ 
++#include <cstdint>
+ #include <optional>
+ 
+ #include "base/metrics/histogram_functions.h"
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 49ff080..68680b3 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -27,6 +27,7 @@
+ 
+ #include <inttypes.h>
+ 
++#include <cstdint>
+ #include <memory>
+ #include <utility>
+ 
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index f8b31e7..7580d0e 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ 
++#include <cstdint>
++#include <optional>
++
+ #include "base/lc_persona.h"
+ 
+ #include "services/metrics/public/cpp/ukm_builders.h"

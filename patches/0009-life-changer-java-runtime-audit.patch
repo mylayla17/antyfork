@@ -1,0 +1,381 @@
+# Life Changer audit v3: rebased 0009 Java runtime / R8 audit
+# Fixed against real Chromium 159.0.8154.112 + 0001-0008:
+# - Rebased LcProfileManagerActivity.java hunk around showProxyErrorIfAny()
+# - Rebased chrome/android/proguard/main.flags hunk onto exact 159 tail
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+index 8de4fb5..0cd906c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcAutomation.java
+@@ -13,6 +13,7 @@ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.os.Process;
++import android.widget.Toast;
+ 
+ import org.json.JSONObject;
+ 
+@@ -49,7 +50,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
+  * file free of new GN deps while every reflected name above is a
+  * public API verified in source. Every reflective call is guarded;
+  * a missing/renamed API logs to scenario.log and stops the run
+- * instead of crashing the browser.
++ * instead of crashing the browser. Release builds run R8 with
++ * obfuscation (is_debug=false, enable_proguard_obfuscation defaults
++ * true), so chrome/android/proguard/main.flags carries explicit
++ * keep rules for every name reflected here; without them the
++ * scenario runner silently dies in release.
+  *
+  * Flow: manager queues pending_scenario.json, then launches the
+  * profile (possibly restarting the process). An
+@@ -78,6 +83,15 @@ public final class LcAutomation {
+     private static volatile WeakReference<Activity> sBrowserActivity;
+     private static final Handler sHandler =
+             new Handler(Looper.getMainLooper());
++    // One forced restart for a stale (edited) process profile at a
++    // time; the marker file survives the kill so a restart that
++    // still comes up stale cannot loop forever (see
++    // enforceFreshProfile).
++    private static final AtomicBoolean sStaleRestartInFlight =
++            new AtomicBoolean(false);
++    private static final String STALE_RESTART_MARKER =
++            "stale_restart_attempt.txt";
++    private static final long STALE_RESTART_LOOP_WINDOW_MS = 30_000L;
+ 
+     /** Called once from LcProfiles.applyStartup (browser process). */
+     public static synchronized void onBrowserStartup(Context context) {
+@@ -211,11 +225,28 @@ public final class LcAutomation {
+         // Lifecycle callback: must never crash the browser, whatever
+         // the pending file or reflected APIs do.
+         try {
++            // The manager is not the browser: its resume must neither
++            // mark the browser resumed (restart-alarm guard) nor
++            // trigger the stale-profile restart while the user is
++            // still editing. Direct class check, no reflection.
++            if (activity instanceof LcProfileManagerActivity) return;
++            // Mark BEFORE any reflection gate: with R8 renaming, a
++            // getActivityTab() lookup can fail, and the restart-alarm
++            // guard in LcProfiles.consumeRestart must still know the
++            // browser already resumed in this process, or a delayed
++            // alarm (TTL 2 jam) can yank the user later.
++            LcProfiles.markBrowserResumed();
++            // Edited process profile (persona/proxy/cookie changed in
++            // the manager, then Back / Home / deep link): the running
++            // tab still has the old persona and old proxy switch.
++            // Force the restart transaction instead of letting the
++            // stale session browse. Pending scenario is not consumed;
++            // it runs after the restart if still fresh.
++            if (enforceFreshProfile(activity)) return;
+             // The manager itself has no getActivityTab(); only browser
+             // activities (ChromeTabbedActivity & friends) do.
+             if (!hasMethod(activity, "getActivityTab")) return;
+             sBrowserActivity = new WeakReference<>(activity);
+-            LcProfiles.markBrowserResumed();
+             // Claim atomically before consuming the pending file: a
+             // second resume (or a scenario already running) must not
+             // consume or double-start it.
+@@ -270,6 +301,138 @@ public final class LcAutomation {
+         }
+     }
+ 
++    /** True when a browser activity from this process is still in
++     *  the task stack (manager was opened above it). The manager
++     *  uses this to decide whether Back returns to a live tab. */
++    public static boolean hasLiveBrowserActivity() {
++        Activity activity = sBrowserActivity == null
++                ? null : sBrowserActivity.get();
++        return activity != null && !activity.isFinishing()
++                && !activity.isDestroyed();
++    }
++
++    /**
++     * Stale-session guard, run on every non-manager activity resume.
++     * The process profile is frozen at startup (persona file, proxy
++     * switch and forwarder are installed once in applyStartup), so
++     * any later change to that profile -- or an active-target change
++     * from a backup import -- makes the visible tab a lie: old
++     * persona, old proxy (no-auth A keeps going through A; direct
++     * keeps leaking the real IP after a proxy was set). Returns true
++     * when the caller must not proceed with this resume: either a
++     * restart into the fresh profile is in flight, or the browser
++     * is blocked back into the manager. A broken new proxy still
++     * restarts: applyStartup fails closed with a dead loopback
++     * proxy, which is safe and lets the user fix it from the
++     * manager, instead of trapping them in a Back loop here.
++     */
++    private static boolean enforceFreshProfile(Activity activity) {
++        try {
++            Context context = activity.getApplicationContext();
++            String processId = LcProfiles.processProfileId(context);
++            if (processId == null) return false;
++            String activeId = LcProfiles.activeId(context);
++            boolean targetChanged = activeId != null
++                    && !activeId.equals(processId);
++            boolean edited =
++                    LcProfiles.isRestartNeeded(context, processId);
++            File marker = new File(LcProfiles.dir(context),
++                    STALE_RESTART_MARKER);
++            if (!targetChanged && !edited) {
++                // Fresh session: a previous forced restart landed.
++                //noinspection ResultOfMethodCallIgnored
++                marker.delete();
++                return false;
++            }
++            // Block first, restart second: an auth proxy must not
++            // keep serving with old credentials while we set up.
++            LcProxyForwarder.stop();
++            if (!sStaleRestartInFlight.compareAndSet(false, true)) {
++                return true;
++            }
++            String targetId = targetChanged ? activeId : processId;
++            // Loop guard: if we already forced a restart for this
++            // target moments ago and the new process still reports
++            // stale (applyStartup could not clear the flag), do not
++            // kill-loop. Block into the manager instead; Launch
++            // there is the manual way out.
++            String[] attempt =
++                    LcProfiles.readFile(marker).trim().split(" ");
++            if (attempt.length == 2 && targetId.equals(attempt[0])) {
++                long at = 0;
++                try {
++                    at = Long.parseLong(attempt[1]);
++                } catch (NumberFormatException ignored) {
++                }
++                long age = System.currentTimeMillis() - at;
++                if (age >= 0 && age < STALE_RESTART_LOOP_WINDOW_MS) {
++                    sStaleRestartInFlight.set(false);
++                    toast(context, "Profil berubah tapi restart "
++                            + "otomatis belum berhasil. Browser "
++                            + "diblokir agar persona/IP lama tidak "
++                            + "jalan; tekan Launch di Life Changer.");
++                    openManager(activity);
++                    return true;
++                }
++            }
++            LcProfiles.Profile target = null;
++            for (LcProfiles.Profile p : LcProfiles.load(context)) {
++                if (p.id.equals(targetId)) target = p;
++            }
++            if (target == null
++                    || !LcProfiles.requestProfileRestart(
++                            context, target, null)) {
++                sStaleRestartInFlight.set(false);
++                toast(context, "Profil berubah tapi restart gagal "
++                        + "dijadwalkan. Browser diblokir agar "
++                        + "persona/IP lama tidak jalan; Launch "
++                        + "profil dari Life Changer.");
++                openManager(activity);
++                return true;
++            }
++            LcProfiles.writeFile(marker, targetId + " "
++                    + System.currentTimeMillis());
++            LcLocalApi.stop();
++            toast(context, "Profil aktif berubah; browser restart "
++                    + "agar persona/proxy baru yang dipakai.");
++            // Alarm is already scheduled (+700 ms in
++            // requestProfileRestart); kill well before it fires.
++            // No response to flush here, unlike the API launch path.
++            sHandler.postDelayed(
++                    () -> Process.killProcess(Process.myPid()), 150);
++            return true;
++        } catch (Throwable t) {
++            sStaleRestartInFlight.set(false);
++            try {
++                LcProfiles.logCrash(activity.getApplicationContext(),
++                        "enforce fresh profile", t);
++            } catch (Throwable ignored) {
++            }
++            // Never let a guard failure silently bless a stale tab
++            // we already know is stale; but if we do not know, the
++            // exception came before the stale check and blocking
++            // every resume would brick the browser. The marker and
++            // restart flag persist, so the next resume retries.
++            return false;
++        }
++    }
++
++    private static void openManager(Activity activity) {
++        try {
++            activity.startActivity(new Intent(activity,
++                    LcProfileManagerActivity.class));
++        } catch (Throwable ignored) {
++        }
++    }
++
++    private static void toast(Context context, String message) {
++        try {
++            Toast.makeText(context, message, Toast.LENGTH_LONG)
++                    .show();
++        } catch (Throwable ignored) {
++        }
++    }
++
+     /** Expand ulang N ... selesai blocks (nesting depth <= 3). */
+     static List<String> expandSteps(String stepsText) {
+         List<String> lines = new ArrayList<>();
+@@ -516,20 +679,47 @@ public final class LcAutomation {
+     }
+ 
+     private static boolean hasMethod(Object target, String name) {
+-        try {
+-            target.getClass().getMethod(name);
+-            return true;
+-        } catch (Exception e) {
+-            return false;
+-        }
++        return findMethod(target.getClass(), name, new Class<?>[0])
++                != null;
+     }
+ 
+     private static Object call(Object target, String name,
+             Class<?>[] types, Object... args) throws Exception {
+-        Method method = target.getClass().getMethod(name, types);
++        Method method = findMethod(target.getClass(), name, types);
++        if (method == null) {
++            throw new NoSuchMethodException(
++                    target.getClass().getName() + "." + name);
++        }
+         return method.invoke(target, args);
+     }
+ 
++    /**
++     * Public lookup first, then declared methods up the class
++     * hierarchy with setAccessible. The keep rules in
++     * chrome/android/proguard/main.flags preserve these names under
++     * R8; this fallback only covers access-modifier changes
++     * (-allowaccessmodification is global in Chromium's flags) and
++     * methods declared on a superclass (getActivityTab lives on
++     * ChromeActivity, the instance is a subclass). It cannot and
++     * does not try to guess renamed methods.
++     */
++    private static Method findMethod(Class<?> clazz, String name,
++            Class<?>[] types) {
++        try {
++            return clazz.getMethod(name, types);
++        } catch (Exception ignored) {
++        }
++        for (Class<?> c = clazz; c != null; c = c.getSuperclass()) {
++            try {
++                Method method = c.getDeclaredMethod(name, types);
++                method.setAccessible(true);
++                return method;
++            } catch (Exception ignored) {
++            }
++        }
++        return null;
++    }
++
+     private static Object currentTab() {
+         try {
+             Activity activity = sBrowserActivity == null
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+index 35c084b..9e296e9 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
+@@ -298,11 +298,53 @@ public class LcProfileManagerActivity extends Activity {
+             Runnable back = mBackAction;
+             mBackAction = null;
+             back.run();
++        } else if (restartStaleProfileOnBack()) {
++            // Handled: restart into the fresh profile (or the
++            // proxy-error dialog from launch() blocks here).
++            // Returning to the tab below would resume the old
++            // persona/proxy session.
+         } else {
+             super.onBackPressed();
+         }
+     }
+ 
++    /**
++     * Back to a live browser tab after editing the process profile
++     * (or after a backup import changed the active target) must not
++     * resume the stale session: persona and proxy switch are frozen
++     * at process startup. Route through launch(), which runs the
++     * restart transaction and kills this process, or shows the
++     * proxy-error dialog and stays here. Only when a browser
++     * activity is actually below us in the stack; standalone Back
++     * still exits, and LcAutomation.enforceFreshProfile catches
++     * the next browser resume (Home, deep link, gesture back that
++     * bypasses onBackPressed, API-less relaunch) as a safety net.
++     */
++    private boolean restartStaleProfileOnBack() {
++        try {
++            if (!LcAutomation.hasLiveBrowserActivity()) return false;
++            String processId = LcProfiles.processProfileId(this);
++            if (processId == null) return false;
++            String activeId = LcProfiles.activeId(this);
++            boolean targetChanged = activeId != null
++                    && !activeId.equals(processId);
++            boolean stale = targetChanged || sRestartNeeded
++                    || LcProfiles.isRestartNeeded(this, processId);
++            if (!stale) return false;
++            String targetId = targetChanged ? activeId : processId;
++            for (LcProfiles.Profile p : LcProfiles.load(this)) {
++                if (p.id.equals(targetId)) {
++                    launch(p);
++                    return true;
++                }
++            }
++            return false;
++        } catch (Throwable t) {
++            LcProfiles.logCrash(this, "back restart stale profile", t);
++            return false;
++        }
++    }
++
+     /** Explicit surface for a fail-closed proxy at startup. */
+     private void showProxyErrorIfAny() {
+         if (mProxyErrorShown) return;
+diff --git a/chrome/android/proguard/main.flags b/chrome/android/proguard/main.flags
+index 3b26152..2d9ccd3 100644
+--- a/chrome/android/proguard/main.flags
++++ b/chrome/android/proguard/main.flags
+@@ -39,4 +39,47 @@
+ 
+ # Test APK targets do not include the XR bundle code, but do include XrModule.java,
+ # which references XrModuleProvider via an @IdentifierNameString.
+--dontwarn org.chromium.chrome.browser.xr.scenecore.XrModuleProviderImpl
+\ No newline at end of file
++-dontwarn org.chromium.chrome.browser.xr.scenecore.XrModuleProviderImpl
++
++# Life Changer: LcAutomation reaches these Chromium APIs by string
++# reflection (scenario runner: getActivityTab, tab load/eval). This
++# file is wired into every chrome_public APK/bundle via
++# proguard_configs in chrome/android/chrome_public_apk_tmpl.gni, and
++# release builds obfuscate (is_debug=false -> is_java_debug=false,
++# enable_proguard_obfuscation defaults true), so without these
++# rules R8 renames/shrinks the reflected names and automation dies
++# silently. Wildcard return types: signatures drift across versions
++# (Tab.loadUrl int -> LoadUrlResult) and reflection here only looks
++# methods up by name + parameter types. Interface and implementation
++# are both listed; reflection runs on the implementation instance.
++-keepclassmembers class org.chromium.chrome.browser.app.ChromeActivity {
++    *** getActivityTab();
++}
++-keepclassmembers class * extends org.chromium.chrome.browser.app.ChromeActivity {
++    *** getActivityTab();
++}
++-keepclassmembers class org.chromium.chrome.browser.tab.Tab {
++    *** getWebContents();
++    *** isLoading();
++    *** loadUrl(org.chromium.content_public.browser.LoadUrlParams);
++}
++-keepclassmembers class * implements org.chromium.chrome.browser.tab.Tab {
++    *** getWebContents();
++    *** isLoading();
++    *** loadUrl(org.chromium.content_public.browser.LoadUrlParams);
++}
++-keepclassmembers class org.chromium.content_public.browser.WebContents {
++    *** evaluateJavaScriptForTests(java.lang.String, org.chromium.content_public.browser.JavaScriptCallback);
++}
++-keepclassmembers class * implements org.chromium.content_public.browser.WebContents {
++    *** evaluateJavaScriptForTests(java.lang.String, org.chromium.content_public.browser.JavaScriptCallback);
++}
++# Class names themselves are looked up with Class.forName, so these
++# two need -keep (name preserved), not just member keeps. The
++# callback method name is compared as a string in the Proxy handler.
++-keep class org.chromium.content_public.browser.LoadUrlParams {
++    public <init>(java.lang.String);
++}
++-keep class org.chromium.content_public.browser.JavaScriptCallback {
++    *** handleJavaScriptResult(java.lang.String);
++}
