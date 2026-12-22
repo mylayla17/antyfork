@@ -201,6 +201,112 @@ def audit_catches(cu, fname):
     return issues
 
 
+def audit_lambda_captures(cu, fname):
+    """Lambda/anonymous class menangkap lokal yang bukan effectively final.
+
+    Java melarang capture variabel lokal/parameter yang di-assign lebih
+    dari sekali (mis. `ServerSocket server = null; ... server = new
+    ServerSocket(); () -> acceptLoop(server)` — error compile run
+    Antigravity 2026-12-22, LcProxyForwarder.java:134). Effectively
+    final = modifier final, atau tepat satu assignment (initializer
+    deklarasi atau satu assignment sesudahnya) di seluruh method.
+    """
+    issues, captures = [], []
+
+    class Frame:
+        def __init__(self, kind):
+            self.kind = kind  # method | lambda | anon
+            self.locals = {}  # name -> [assigns, final, line]
+
+    def declare(frame, name, assigns, final, line):
+        frame.locals.setdefault(name, [assigns, final, line])
+
+    def resolve(frames, name):
+        for fr in reversed(frames):
+            if name in fr.locals:
+                return fr
+        return None
+
+    def visit(node, frames):
+        if isinstance(node, list):
+            for c in node:
+                visit(c, frames)
+            return
+        if not isinstance(node, T.Node):
+            return
+        line = node.position.line if getattr(node, 'position', None) else 0
+        if isinstance(node, (T.MethodDeclaration, T.ConstructorDeclaration)):
+            fr = Frame('method')
+            for p in node.parameters:
+                declare(fr, p.name, 1, 'final' in (p.modifiers or []), line)
+            visit(node.body, frames + [fr])
+        elif isinstance(node, T.LambdaExpression):
+            fr = Frame('lambda')
+            for p in node.parameters:
+                if hasattr(p, 'name'):
+                    declare(fr, p.name, 1, False, line)
+            visit(node.body, frames + [fr])
+        elif isinstance(node, T.ClassCreator) and node.body:
+            visit(node.arguments, frames)
+            visit(node.body, frames + [Frame('anon')])
+        elif isinstance(node, T.LocalVariableDeclaration):
+            if frames:
+                for d in node.declarators:
+                    declare(frames[-1], d.name,
+                            1 if d.initializer is not None else 0,
+                            'final' in (node.modifiers or []), line)
+                    visit(d.initializer, frames)
+        elif isinstance(node, T.TryStatement):
+            for r in (node.resources or []):
+                for d in ([r] if hasattr(r, 'name') else r.declarators):
+                    if frames:
+                        declare(frames[-1], d.name, 1, True, line)
+                    visit(getattr(d, 'initializer', None), frames)
+            visit(node.block, frames)
+            for catch in (node.catches or []):
+                if catch.parameter is not None and frames:
+                    names = catch.parameter.name
+                    for nm in names if isinstance(names, list) else [names]:
+                        declare(frames[-1], nm, 1, False, line)
+                visit(catch.block, frames)
+            visit(node.finally_block, frames)
+        elif isinstance(node, T.Assignment):
+            lhs = node.expressionl
+            if isinstance(lhs, T.MemberReference) and not lhs.qualifier:
+                fr = resolve(frames, lhs.member)
+                if fr is not None:
+                    fr.locals[lhs.member][0] += 1
+            visit(node.value, frames)
+            visit(getattr(lhs, 'selectors', None), frames)
+        elif isinstance(node, T.MemberReference) and not node.qualifier:
+            if frames and frames[-1].kind in ('lambda', 'anon'):
+                shadowed = any(
+                    fr.kind in ('lambda', 'anon') and node.member in fr.locals
+                    for fr in frames)
+                if not shadowed:
+                    for fr in reversed(frames):
+                        if fr.kind == 'method':
+                            if node.member in fr.locals:
+                                captures.append((fr, node.member, line))
+                            break
+            visit(node.selectors, frames)
+        else:
+            for child in node.children:
+                visit(child, frames)
+
+    visit(cu, [])
+    seen = set()
+    for fr, name, line in captures:
+        assigns, final, decl_line = fr.locals[name]
+        if not final and assigns != 1 and (name, decl_line) not in seen:
+            seen.add((name, decl_line))
+            issues.append(
+                f"{fname} LAMBDA_CAPTURE_NOT_EFFECTIVELY_FINAL {name} "
+                f"decl_line {decl_line} assigns {assigns} "
+                f"capture_line {line}")
+    return issues
+
+
 def collect_java(argv):
     """Kembalikan (daftar Path .java, daftar pesan error argumen)."""
     if not argv:
@@ -233,6 +339,7 @@ def audit_file(f):
         return [f"{f.name} PARSE_ERROR {type(e).__name__}: {e}"]
     walk(cu, [], issues, f.name)
     issues.extend(audit_catches(cu, f.name))
+    issues.extend(audit_lambda_captures(cu, f.name))
     # unused imports: name appears in code outside import lines, comments, and string literals
     raw_body = '\n'.join(l for l in src.split('\n') if not l.startswith('import '))
     _strip_re = re.compile(
