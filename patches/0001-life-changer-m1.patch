@@ -1757,7 +1757,7 @@ new file mode 100644
 index 0000000..ab2e3ff
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProfileManagerActivity.java
-@@ -0,0 +1,1631 @@
+@@ -0,0 +1,1629 @@
 +// Copyright 2026 The Life Changer Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1768,7 +1768,6 @@ index 0000000..ab2e3ff
 +import android.app.AlarmManager;
 +import android.app.AlertDialog;
 +import android.app.PendingIntent;
-+import android.content.Context;
 +import android.content.Intent;
 +import android.graphics.Color;
 +import android.graphics.Typeface;
@@ -1822,7 +1821,6 @@ index 0000000..ab2e3ff
 +    private static final int BG = Color.parseColor("#0c1015");
 +    private static final int CARD = Color.parseColor("#131922");
 +    private static final int CARD2 = Color.parseColor("#171f2a");
-+    private static final int LINE = Color.parseColor("#232e3d");
 +    private static final int TEXT = Color.parseColor("#eef3f8");
 +    private static final int MUTED = Color.parseColor("#93a3b5");
 +    private static final int FAINT = Color.parseColor("#5f7085");

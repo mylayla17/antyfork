@@ -2535,7 +2535,7 @@ new file mode 100644
 index 0000000..368bbe9
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/lifechanger/LcProxyForwarder.java
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,526 @@
 +// Copyright 2026 The Life Changer Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2974,7 +2974,7 @@ index 0000000..368bbe9
 +                int port = defaultPort;
 +                if (close + 1 < value.length()
 +                        && value.charAt(close + 1) == ':') {
-+                    port = parsePort(value.substring(close + 2), defaultPort);
++                    port = parsePort(value.substring(close + 2));
 +                }
 +                return new String[] {host, String.valueOf(port)};
 +            }
@@ -2982,8 +2982,7 @@ index 0000000..368bbe9
 +        int colon = value.lastIndexOf(':');
 +        if (colon > 0 && value.indexOf(':') == colon) {
 +            return new String[] {value.substring(0, colon),
-+                    String.valueOf(parsePort(value.substring(colon + 1),
-+                            defaultPort))};
++                    String.valueOf(parsePort(value.substring(colon + 1)))};
 +        }
 +        return new String[] {value, String.valueOf(defaultPort)};
 +    }
@@ -3002,7 +3001,7 @@ index 0000000..368bbe9
 +        return new String[] {hostPort[0], hostPort[1], path};
 +    }
 +
-+    private static int parsePort(String text, int fallback) {
++    private static int parsePort(String text) {
 +        try {
 +            int port = Integer.parseInt(text.trim());
 +            return port > 0 && port <= 65535 ? port : fallback;
