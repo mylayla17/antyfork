@@ -846,7 +846,7 @@ index 7726246..32f14c4 100644
  namespace blink {
  
  std::optional<V8GPUFeatureName::Enum> GPUSupportedFeatures::ToV8FeatureNameEnum(
-@@ -91,6 +93,16 @@ GPUSupportedFeatures::GPUSupportedFeatures(
+@@ -91,6 +93,17 @@ GPUSupportedFeatures::GPUSupportedFeatures(
  }
  
  void GPUSupportedFeatures::AddFeatureName(const V8GPUFeatureName feature_name) {
@@ -854,10 +854,11 @@ index 7726246..32f14c4 100644
 +  // adapter.features (MakeFeatureNameSet) and device.features
 +  // (the SupportedFeatures constructor), so filtering here keeps
 +  // the two in agreement and makes requestDevice reject a hidden
-+  // feature through its stock features_->Has check. AsStringView
-+  // is the IDL name ("texture-compression-bc", ...).
-+  if (base::lc::WebgpuFeatureHidden(
-+          std::string(feature_name.AsStringView()))) {
++  // feature through its stock features_->Has check. AsString()
++  // is the IDL name ("texture-compression-bc", ...); blink
++  // StringView has no conversion to std::string (run #10), so go
++  // through blink::String::Utf8() like the rest of the patchset.
++  if (base::lc::WebgpuFeatureHidden(feature_name.AsString().Utf8())) {
 +    return;
 +  }
    // features_ and features_bitset_ must be kept synched.
